@@ -16,6 +16,14 @@ Experimental, but working end to end: every stage below has been run live on a W
 
 Stage 4b covers the primary monitor only, cannot send Ctrl+Alt+Del, and has a documented residual risk on the Windows lock-screen curtain. Read its limits before relying on remote lock-screen control. Builds are unsigned and there is no MSI yet.
 
+## Screenshots
+
+From the Android tablet, with personal details blurred:
+
+| Lock screen | Sign-in box after one tap | UAC prompt |
+|---|---|---|
+| ![Lock screen streamed to the tablet](docs/images/lock-screen.jpg) | ![Sign-in box](docs/images/sign-in.jpg) | ![UAC prompt answered from the tablet](docs/images/uac-prompt.jpg) |
+
 ## Build and run
 
 Requires Windows 11, Rust 1.89 or newer with the MSVC toolchain, Visual Studio Build Tools with the Windows SDK, and a hardware HEVC Media Foundation encoder. There is no software encoder fallback.
