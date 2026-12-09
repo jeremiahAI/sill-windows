@@ -1,0 +1,14 @@
+Sill for Windows
+
+This independent, unofficial Windows host follows the protocol design and
+documentation of Sill (https://github.com/Saffsanity/sill), licensed under the
+Apache License, Version 2.0.
+Sill: Copyright 2026 Noah Saffer.
+This project is not affiliated with the Sill project.
+
+This distribution includes Virtual Display Driver (MttVDD), release 25.7.23,
+from https://github.com/VirtualDrivers/Virtual-Display-Driver.
+Copyright (c) 2024 Virtual Display. Licensed under the MIT License.
+The signed driver package is distributed unmodified. See
+third_party/virtual-display-driver/LICENSE and
+third_party/virtual-display-driver/SOURCE.md for its license and provenance.

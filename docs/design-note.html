@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sill for Windows</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: engineering design note, clear and decisive, conclusion first.
+   IDEA: a metro map: the frame's journey from a Windows window to the tablet is a line with stations.
+   PICTURE: SVG line diagram, video line out (blue), input line back (red), stations named on the drawing.
+   COLOUR and TYPE: metro card: white, blue #0a5cff, red #e6261f, amber #ffb400, green #00a05a; Figtree 800 + Figtree.
+   LAYOUT: title band, the map, then decision, protocol table, parts table, scope, run notes. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#eef1f5);--mute:light-dark(#5b6270,#9aa3b2);--rule:light-dark(#e3e6eb,#262c36);--card:light-dark(#f6f7f9,#151a22);--blue:#0a5cff;--red:#e6261f;--amber:#ffb400;--green:#00a05a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(32px,5vw,50px);line-height:1.05;margin:0 0 12px;text-wrap:balance}
+h2{font-weight:800;font-size:26px;line-height:1.15;margin:0 0 14px;text-wrap:balance}
+.lede{font-size:18px;max-width:68ch;color:var(--mute);margin:0}
+.lede b{color:var(--ink)}
+.fig{position:relative;min-height:360px;margin-top:20px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.nav{display:flex;gap:18px;flex-wrap:wrap;border-block:1px solid var(--rule);padding:10px max(5vw,16px);font-weight:600;font-size:14px}
+.nav a{color:var(--ink);text-decoration:none}.nav a:hover{color:var(--blue)}
+@media(min-width:900px){.nav{position:sticky;top:0;background:var(--bg);z-index:2}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
+.card{background:var(--card);border-radius:10px;padding:16px 18px}
+.card h3{margin:0 0 6px;font-size:17px}.card p{margin:0;font-size:15px;color:var(--mute)}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px;vertical-align:-1px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:600;color:var(--mute);border-bottom:2px solid var(--ink);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--rule);padding:9px 10px 9px 0;vertical-align:top}
+td:first-child{font-weight:600;white-space:nowrap}
+code{font-size:.9em;background:var(--card);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.tag{font-size:13px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.must{background:var(--red);color:#fff}.yes{background:var(--blue);color:#fff}.no{background:var(--rule);color:var(--mute)}
+ol li{margin-bottom:8px}
+.note{font-size:14px;color:var(--mute)}
+pre,.scroll{overflow-x:auto}html{scroll-padding-top:72px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute);font-weight:400}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.train{animation:run 4s linear infinite}}
+@keyframes run{from{offset-distance:0%}to{offset-distance:100%}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band">
+<h1>Sill for Windows: one PC window on the tablet, in Rust</h1>
+<p class="note">Stage 1 design overview for an independent, unofficial host. See <a href="../README.md">README</a> for current status across all stages.</p>
+<p class="lede">A new host on <b>Windows</b> that speaks Sill's existing wire protocol, so the <b>unmodified Android client</b> pairs with it over Tailscale and streams one window at a time. Capture with Windows.Graphics.Capture, encode HEVC on the RTX 3070, inject input with SendInput, and resize the window to the tablet.</p>
+<div class="fig" id="map" role="img" aria-label="Pipeline: a window on the test PC is captured, encoded as HEVC, framed and sent over TLS on port 7455 through Tailscale to the tablet; taps, keys and the viewport come back the other way."><svg id="svg"></svg></div>
+</header>
+<nav class="nav scroll"><a href="#decide">Decisions</a><a href="#proto">Protocol</a><a href="#parts">Mac → Windows</a><a href="#scope">v1 scope</a><a href="#run">Running on Windows</a></nav>
+
+<section class="band" id="decide">
+<h2>What's decided</h2>
+<div class="grid">
+<div class="card"><h3><span class="dot" style="background:var(--green)"></span>License: Apache 2.0</h3><p>Sill (© 2026 Noah Saffer) allows reimplementing the protocol and reusing code. Copied or translated files keep the Apache header and are marked as changed; this repo is Apache 2.0 with a NOTICE crediting Sill.</p></div>
+<div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Rust + windows-rs</h3><p>Exact control over the TLS details the client checks (rustls: TLS 1.3 only, ALPN, P-256 client certs pinned by SPKI hash, no tickets). One native .exe. Type-checked on macOS, built on the test PC.</p></div>
+<div class="card"><h3><span class="dot" style="background:var(--amber)"></span>Build and test hardware</h3><p>Test hardware: RTX 3070 Laptop GPU for NVENC HEVC through Media Foundation. Builds require Rust (MSVC), Visual Studio Build Tools and the Windows SDK.</p></div>
+<div class="card"><h3><span class="dot" style="background:var(--red)"></span>No client change</h3><p>The client hides every feature a host doesn't advertise (menus, clipboard, audio, gestures), so v1 speaks a subset and the tablet's current build works as is.</p></div>
+</div>
+</section>
+
+<section class="band" id="proto">
+<h2>The protocol the host must speak</h2>
+<p class="note">Every message: a 14-byte big-endian header (kind u8, timestamp f64 Unix seconds, isKeyframe u8, length u32), then the payload. TLS 1.3 on TCP 7455, ALPN <code>sill/1</code> or <code>sill-pair/1</code>, P-256 self-signed certs both ways. Byte-level detail with source citations is in <code>docs/PROTOCOL.md</code>.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Kind</th><th>Direction</th><th>v1</th><th>What it carries</th></tr></thead><tbody id="kinds"></tbody></table></div>
+<p class="note">Pairing: the host shows a 12-digit Damm-checked code. The device proves it with HMAC-SHA256 over both certificate fingerprints, keyed by PBKDF2-SHA256(code, "sill-pair-v1" + host fingerprint, 600,000 rounds); the host answers with its own proof and saves the device's fingerprint. Five tries, five minutes.</p>
+</section>
+
+<section class="band" id="parts">
+<h2>Each Mac host part and what replaces it</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>Mac host</th><th>Windows v1</th><th>Stage 2–4</th></tr></thead><tbody id="partsrows"></tbody></table></div>
+</section>
+
+<section class="band" id="scope">
+<h2>v1 scope, and how it's proven</h2>
+<div class="grid">
+<div class="card"><h3>In v1</h3><ol id="inlist"></ol></div>
+<div class="card"><h3>Proven on the Tab S11 Ultra</h3><ol id="checks"></ol><p>Test hardware: Galaxy Tab S11 Ultra. See the stage documents for current validation status.</p></div>
+</div>
+<p class="note">One deliberate difference from the Mac: the Android client sends no text scale until its Aa slider is moved, and the Mac then leaves the window alone. The Windows host treats a missing scale as 1.0, so the window fits the tablet's panel from the start, and gets its old size back when the stream ends.</p>
+</section>
+
+<section class="band" id="stages">
+<h2>Everything ships, in four stages</h2>
+<p class="note">The project covers the full host in stages. Implementation and live validation status are tracked separately in the README and stage documents.</p>
+<div class="grid">
+<div class="card"><h3>1 · Core</h3><p>Pair, list windows, stream one window as HEVC, tap and type, resize to the tablet.</p></div>
+<div class="card"><h3>2 · Easy group</h3><p>Cursor shape, app list and launch, window commands, clipboard, multi-monitor, Bonjour, tray app, adaptive bitrate, window menus, live settings.</p></div>
+<div class="card"><h3>3 · Audio</h3><p>WASAPI process loopback, encoded as AAC-ELD with libfdk-aac (the only audio the client plays).</p></div>
+<div class="card"><h3>4 · Hard</h3><p>Virtual display through the existing signed display driver; lock screen and UAC through a SYSTEM service. Installation requires an explicit elevated install command.</p></div>
+</div>
+</section>
+
+<section class="band" id="run">
+<h2>Running on Windows</h2>
+<div class="grid">
+<div class="card"><h3>In the desktop session</h3><p>Capture and SendInput do nothing from an SSH session, which has no desktop. The host runs in the logged-in console session, started manually or through the installed logon entry.</p></div>
+<div class="card"><h3>One firewall rule</h3><p>Inbound TCP 7455, made once. Pair by link or by typing the host address (example: <code>100.101.102.103</code>); Bonjour arrives in stage 2.</p></div>
+<div class="card"><h3>Unlocked and awake</h3><p>The lock screen and UAC prompts sit on the secure desktop; reaching them needs a SYSTEM service (stage 4).</p></div>
+<div class="card"><h3>Code layout</h3><p><code>wire</code>, <code>payloads</code>, <code>identity</code>, <code>pairing</code> are platform-free and unit-tested on macOS against the client's test vectors; <code>tls</code> and <code>session</code> also have portable tests; <code>catalog</code>, <code>capture</code>, <code>encoder</code>, <code>sizer</code>, <code>input</code> are Windows-only.</p></div>
+</div>
+</section>
+
+<script>
+{
+const K=[
+["23 HELLO","device → host","read","First message: app version, device name. Ignored."],
+["2 WINDOW_LIST","host → device","must","Within 10 s or the client hangs up. macName, windows (id, title, appName, bundleID, width, height), active source, protocol 1."],
+["3 THUMBNAIL","host → device","yes","u32 window id + JPEG."],
+["4 APP_ICON","host → device","yes","PNG per app (exe path as bundleID)."],
+["6 SELECT_SOURCE","device → host","yes","window(id), desktop or none."],
+["0 PARAMETER_SETS","host → device","yes","VPS, SPS, PPS as u16-length raw NALs; before every keyframe."],
+["1 FRAME","host → device","yes","One access unit, 4-byte length-prefixed NALs (not Annex B); isKeyframe on IDR."],
+["44 KEYFRAME_REQUEST","device → host","yes","Force an IDR; re-encode the last frame if the window is still."],
+["9 VIEWPORT","device → host","yes","Panel width and height in dp, optional text scale, fps: drives the resize."],
+["8 INPUT","device → host","yes","Pointer down/up/move, scroll, text, keys (USB HID + modifiers); positions are fractions of the frame."],
+["10 / 11 PING / PONG","both","must","Echo the bytes (8 or 16) at once: a session silent for 6 s is dropped."],
+["16 HOST_SETTINGS","host → device","yes","Fixed settings, so the client knows it's at home."],
+["13 TICK","host → device","yes","Empty, every 30 ms while streaming: keeps the phone's Wi-Fi awake."],
+["22 GOODBYE","host → device","yes","On revoke or shutdown, then close."],
+["14, 18, 24–28, 32, 43, 47, 64","—","no","Cursor shape, signed host info, menus, gestures, clipboard, audio, displays, text focus: left out."]];
+const tag={must:'<span class="tag must">must</span>',yes:'<span class="tag yes">yes</span>',read:'<span class="tag no">read only</span>',no:'<span class="tag no">later</span>'};
+document.getElementById('kinds').innerHTML=K.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${tag[r[2]]}</td><td>${r[3]}</td></tr>`).join('');
+const P=[
+["ScreenCaptureKit window capture","Windows.Graphics.Capture on the HWND, D3D11 frame pool, cursor and yellow border off","—"],
+["Desktop source","WGC on the primary monitor","Stepping through monitors"],
+["VideoToolbox HEVC","Media Foundation hardware HEVC encoder (NVENC on the test PC), D3D11 surfaces, BGRA → NV12 on the GPU, low latency, no B-frames, CBR","Direct NVENC SDK, software fallback"],
+["Window catalog (Accessibility)","EnumWindows: visible, top-level, titled, not cloaked; process name, exe path, DWM frame bounds; id = HWND","—"],
+["Thumbnails","One WGC frame per window, scaled to JPEG, every 2 s while the switcher is in use","PrintWindow for minimized windows"],
+["App icons, app list","Exe icon → PNG","App list and launching (kinds 5, 7)"],
+["WindowSizer (Accessibility resize)","SetWindowPos so the client area = viewport ÷ scale in DIPs at the window's DPI; restore on stop","Snapping, maximized windows"],
+["CGEvent input","Bring the window to the front, then SendInput: absolute mouse, wheel with fraction carry, Unicode text, HID → VK table, Cmd → Ctrl","Touch injection, gestures"],
+["Keychain identity","P-256 key, cert, recognition key and paired devices in %LOCALAPPDATA%\\SillWindows, sealed with DPAPI","Cert store"],
+["Remote door, pairing window","One tokio listener on 7455; code shown by `sill-windows pair`","Tray UI"],
+["Bonjour home door","Left out: type the Tailscale address","mDNS _sill._tcp"],
+["Menu bar app","Console app in the logged-in session","Tray app"],
+["Audio","—","WASAPI per-process loopback, AAC-ELD"],
+["Clipboard, cursor shape","—","Later"],
+["Mac menu mirror","—","Window menus via HMENU and UI Automation (stage 2)"],
+["Virtual display","—","Signed Indirect Display Driver"],
+["Lock screen, privacy curtain","—","SYSTEM service for the secure desktop and UAC"],
+["Link judge, away quality","Fixed 15 Mbit/s, fps from the viewport (≤ 60)","Adaptive bitrate"]];
+document.getElementById('partsrows').innerHTML=P.map(r=>`<tr><td>${r[0]}</td><td>${r[1].replace(/`([^`]+)`/g,'<code>$1</code>')}</td><td>${r[2]}</td></tr>`).join('');
+document.getElementById('inlist').innerHTML=["Pair by 12-digit code over Tailscale","List windows with thumbnails, kept current","Stream one window as HEVC Main, 8-bit, no B-frames","Taps, typing and scroll reach the window","Resize the window to fit the tablet's panel"].map(t=>`<li>${t}</li>`).join('');
+document.getElementById('checks').innerHTML=["Pair with the host address (example: 100.101.102.103)","Switcher shows the test PC's windows with thumbnails","Tap Notepad: it streams","Tap in and type: the text appears","Notepad resizes to the tablet"].map(t=>`<li>${t}</li>`).join('');
+
+const s=document.getElementById('svg');
+const draw=()=>{const W=s.clientWidth,H=s.clientHeight,narrow=W<560;
+ const pad=narrow?24:48, y1=H*0.36, y2=H*0.7, x0=pad, x1=W-pad;
+ const out=["Window","Capture","HEVC encode","Frame + TLS","Tablet"];
+ const sub=["the test PC","WGC","NVENC via MF","kinds 0 · 1 · 2 · 3","Sill for Android"];
+ const back=["SendInput","Resize","Session"];
+ const backSub=["kind 8 input","kind 9 viewport","ping · select · keyframe"];
+ const xs=out.map((_,i)=>x0+(x1-x0)*i/(out.length-1));
+ const bx=[xs[1],xs[2],xs[3]];
+ let g=`<defs><filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity=".25"/></filter></defs>`;
+ g+=`<path id="lineA" d="M${xs[0]} ${y1} H${x1}" stroke="#0a5cff" stroke-width="${narrow?8:12}" stroke-linecap="round" fill="none"/>`;
+ const bend=Math.min(40,(y2-y1)/2);
+ g+=`<path d="M${x1} ${y1} V${y1+bend} L${x1-bend} ${y2} H${xs[1]-bend} L${xs[0]} ${y2-bend} V${y1}" stroke="#e6261f" stroke-width="${narrow?6:9}" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".95"/>`;
+ g+=`<rect x="${(xs[2]+xs[3])/2-(narrow?36:62)}" y="${y1-(narrow?44:58)}" width="${narrow?72:124}" height="${narrow?20:24}" rx="12" fill="#ffb400"/><text x="${(xs[2]+xs[3])/2}" y="${y1-(narrow?30:41)}" text-anchor="middle" font-size="${narrow?11:13}" font-weight="800" fill="#111">${narrow?'Tailscale':'Tailscale · 7455'}</text>`;
+ out.forEach((t,i)=>{const r=narrow?9:13;g+=`<circle cx="${xs[i]}" cy="${y1}" r="${r}" fill="var(--bg)" stroke="var(--ink)" stroke-width="${narrow?3:4}" filter="url(#sh)"/>`;
+  g+=`<text x="${xs[i]}" y="${y1+(narrow?30:38)}" text-anchor="middle" font-weight="800" font-size="${narrow?11:16}" fill="var(--ink)">${t}</text>`;
+  if(!narrow)g+=`<text x="${xs[i]}" y="${y1+58}" text-anchor="middle" font-size="13" fill="var(--mute)">${sub[i]}</text>`;});
+ back.forEach((t,i)=>{const x=bx[i],r=narrow?7:10;g+=`<circle cx="${x}" cy="${y2}" r="${r}" fill="var(--bg)" stroke="#e6261f" stroke-width="${narrow?3:4}"/>`;
+  g+=`<text x="${x}" y="${y2+(narrow?24:32)}" text-anchor="middle" font-weight="800" font-size="${narrow?11:15}" fill="var(--ink)">${t}</text>`;
+  if(!narrow)g+=`<text x="${x}" y="${y2+51}" text-anchor="middle" font-size="13" fill="var(--mute)">${backSub[i]}</text>`;});
+ g+=`<text x="${x0}" y="${narrow?22:30}" font-size="${narrow?12:14}" font-weight="600" fill="#0a5cff">● video out</text><text x="${x0+(narrow?90:110)}" y="${narrow?22:30}" font-size="${narrow?12:14}" font-weight="600" fill="#e6261f">● input and viewport back</text>`;
+ g+=`<circle class="train" r="${narrow?5:7}" fill="#ffb400" style="offset-path:path('M${xs[0]} ${y1} H${x1}')"/>`;
+ s.setAttribute('viewBox',`0 0 ${W} ${H}`);s.innerHTML=g;};
+const ro=new ResizeObserver(draw);ro.observe(s);
+}
+</script>
+</body>
+</html>

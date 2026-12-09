@@ -1,0 +1,55 @@
+[package]
+name = "sill-windows"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/jeremiahAI/sill-windows"
+build = "build.rs"
+
+[dependencies]
+anyhow = "=1.0.100"
+base64 = "=0.22.1"
+hmac = "=0.12.1"
+p256 = { version = "=0.13.2", features = ["pkcs8"] }
+pbkdf2 = "=0.12.2"
+rand = "=0.8.5"
+rcgen = { version = "=0.14.5", default-features = false, features = ["ring", "crypto"] }
+rustls = { version = "=0.23.35", default-features = false, features = ["ring", "std"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+subtle = "=2.6.1"
+tokio = { version = "=1.48.0", features = ["full"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring"] }
+tracing = "=0.1.41"
+tracing-subscriber = { version = "=0.3.20", features = ["env-filter"] }
+x509-parser = "=0.18.0"
+unicode-general-category = "=1.1.0"
+socket2 = "=0.6.1"
+mdns-sd = "0.22.1"
+if-addrs = "=0.15.0"
+fdk-aac-sys = "0.5.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "=0.62.2"
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "bmp"] }
+windows = { version = "=0.62.2", features = [
+ "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+ "Win32_NetworkManagement_WindowsFirewall", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Services", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_System_Pipes", "Win32_System_Registry", "Win32_Security_Authorization", "Win32_Security",
+ "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Globalization", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+ "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
+ "Win32_Media_Audio", "Win32_System_Performance", "Win32_Media_MediaFoundation", "Win32_Media_DirectShow", "Win32_Media_KernelStreaming",
+ "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Com",
+ "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant",
+ "Win32_System_Threading", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_SystemInformation",
+ "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+ "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+ "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Accessibility", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_Storage_Xps"
+] }
+
+[build-dependencies]
+embed-resource = "=3.0.6"
+
+[dev-dependencies]
+tempfile = "=3.23.0"
