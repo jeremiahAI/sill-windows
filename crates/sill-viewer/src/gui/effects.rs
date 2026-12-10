@@ -104,9 +104,13 @@ pub unsafe fn foreground(hwnd: HWND) -> windows::core::BOOL {
     });
     false.into()
 }
-pub unsafe fn release_capture() -> windows::core::Result<()> {
+pub unsafe fn release_capture(owner: HWND) -> windows::core::Result<()> {
     defer(move || unsafe {
-        let _ = ReleaseCapture();
+        // Focus notifications can run inside a native BUTTON's mouse-down.
+        // Never cancel that button's press, including after a deferred handoff.
+        if GetCapture() == owner {
+            let _ = ReleaseCapture();
+        }
     });
     Ok(())
 }
@@ -138,6 +142,54 @@ pub unsafe fn style(hwnd: HWND, style: isize) {
 mod tests {
     use super::*;
     thread_local! { static SIZES: Cell<i32> = const { Cell::new(0) }; }
+    #[test]
+    fn deferred_stream_release_preserves_native_button_capture() {
+        unsafe {
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("ended"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                200,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let button = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!("Reconnect"),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                0,
+                0,
+                100,
+                32,
+                Some(parent),
+                Some(HMENU(RECONNECT as *mut _)),
+                None,
+                None,
+            )
+            .unwrap();
+            // A release queued by the stream can execute after a native control
+            // acquired capture during its mouse-down/focus notifications.
+            SetCapture(parent);
+            release_capture(parent).unwrap();
+            SetCapture(button);
+            flush();
+            assert_eq!(GetCapture(), button);
+            ReleaseCapture().unwrap();
+            SetCapture(parent);
+            release_capture(parent).unwrap();
+            flush();
+            assert_ne!(GetCapture(), parent);
+            DestroyWindow(parent).unwrap();
+        }
+    }
     unsafe extern "system" fn sized(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<()>;
         if msg == WM_SIZE && !ptr.is_null() {

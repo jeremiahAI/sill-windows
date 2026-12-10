@@ -964,6 +964,11 @@ impl App {
             workers.push(worker);
             return Ok(());
         }
+        ensure!(
+            self.commands.is_none() && self.dialog.is_none(),
+            "already connecting or a dialog is open"
+        );
+        tracing::info!(host = %host.id, source = ?self.options.source, "starting stream session");
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -975,10 +980,6 @@ impl App {
                 }
             }
         }
-        ensure!(
-            self.commands.is_none() && self.dialog.is_none(),
-            "already connecting or a dialog is open"
-        );
         self.release();
         self.cancel_connect = Arc::new(AtomicBool::new(false));
         self.generation += 1;
@@ -1502,7 +1503,7 @@ impl App {
         }
         self.buttons = 0;
         unsafe {
-            let _ = effects::release_capture();
+            let _ = effects::release_capture(self.hwnd);
         }
         self.title();
     }
@@ -2026,8 +2027,19 @@ impl App {
                 effects::defer(move || popup(hwnd, menu, None));
             }
             RECONNECT => {
-                if let Some(host) = self.host.clone() {
-                    self.start(host)?;
+                tracing::info!("Reconnect clicked");
+                let result = self
+                    .host
+                    .clone()
+                    .context("Reconnect has no saved host")
+                    .and_then(|host| self.start(host));
+                if let Err(e) = result {
+                    let reason = format!("Reconnect failed: {e:#}");
+                    tracing::error!("{reason}");
+                    self.cancel_connect.store(true, Ordering::Release);
+                    self.send(Command::Disconnect);
+                    self.commands = None;
+                    self.show_ended(&reason)?;
                 }
             }
             CLOSE => unsafe {
@@ -2198,12 +2210,14 @@ impl App {
                 self.close_dialog();
             }
             SOURCE => {
+                self.options.source = Some("desktop".into());
                 self.source = "Desktop".into();
                 self.send(Command::Source(StreamSource::Desktop {}));
                 self.title();
             }
             id if id > SOURCE && id <= SOURCE + self.sources.len() => {
                 let (id, title) = self.sources[id - SOURCE - 1].clone();
+                self.options.source = Some(format!("window:{title}"));
                 self.source = title;
                 self.send(Command::Source(StreamSource::Window { id }));
                 self.title();
@@ -2664,7 +2678,7 @@ impl App {
         }
         if up && self.buttons == 0 {
             unsafe {
-                let _ = effects::release_capture();
+                let _ = effects::release_capture(self.hwnd);
             }
         }
         if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
@@ -3504,7 +3518,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
         }
-        return LRESULT(1);
+        // DefWindowProc stores the window title; returning early left Connect untitled.
+        return unsafe { DefWindowProcW(hwnd, msg, w, l) };
     }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
     if msg == WM_NCDESTROY {
@@ -3548,6 +3563,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             } else if msg == WM_CLOSE {
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_CLOSE, w, l);
+                }
+                Ok(Some(LRESULT(0)))
+            } else if msg == WM_COMMAND {
+                // Native controls notify synchronously, including from focus/layout.
+                // Preserve the notification until App's current borrow has ended.
+                unsafe {
+                    if let Err(e) = PostMessageW(Some(hwnd), msg, w, l) {
+                        tracing::error!("could not defer control notification: {e}");
+                    }
                 }
                 Ok(Some(LRESULT(0)))
             } else if matches!(

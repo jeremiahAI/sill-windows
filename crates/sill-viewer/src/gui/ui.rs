@@ -514,7 +514,7 @@ pub unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, w: WPARAM, l: L
             let owned = Box::into_raw(pending.take().unwrap());
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, owned as isize);
         }
-        return LRESULT(1);
+        return unsafe { DefWindowProcW(hwnd, msg, w, l) };
     }
     let paint = (msg == WM_PAINT).then(|| Paint::begin(hwnd));
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<Surface>;

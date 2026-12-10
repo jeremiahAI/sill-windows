@@ -21,7 +21,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
 #[derive(Debug)]
@@ -173,12 +173,74 @@ impl Drop for Tasks {
         }
     }
 }
-async fn send(tx: &mpsc::Sender<Message>, msg: Message) -> Result<()> {
+struct Outgoing {
+    message: Message,
+    written: Option<oneshot::Sender<std::result::Result<(), String>>>,
+}
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+async fn enqueue(tx: &mpsc::Sender<Outgoing>, outgoing: Outgoing) -> Result<()> {
     ensure!(
-        msg.payload.len() <= wire::CLIENT_CAP,
+        outgoing.message.payload.len() <= wire::CLIENT_CAP,
         "client payload exceeds cap"
     );
-    tx.send(msg).await.context("session writer stopped")
+    tokio::time::timeout(WRITE_TIMEOUT, tx.send(outgoing))
+        .await
+        .context("session writer queue stalled for 5 s")?
+        .context("session writer stopped")
+}
+async fn send(tx: &mpsc::Sender<Outgoing>, message: Message) -> Result<()> {
+    enqueue(
+        tx,
+        Outgoing {
+            message,
+            written: None,
+        },
+    )
+    .await
+}
+async fn select_source(tx: &mpsc::Sender<Outgoing>, selected: StreamSource) -> Result<()> {
+    let (written, done) = oneshot::channel();
+    enqueue(
+        tx,
+        Outgoing {
+            message: Message::json(kind::SELECT_SOURCE, &selected)?,
+            written: Some(written),
+        },
+    )
+    .await
+    .context("could not queue source selection")?;
+    tokio::time::timeout(WRITE_TIMEOUT, done)
+        .await
+        .context("source selection was not written within 5 s")?
+        .context("session writer stopped before writing source selection")?
+        .map_err(|reason| anyhow::anyhow!("source selection write failed: {reason}"))?;
+    tracing::info!(?selected, "source selection written");
+    Ok(())
+}
+
+/// Wait for the host's first video after a confirmed selection write. Re-sending
+/// the selection can restart virtual-display creation and window movement on macOS.
+struct StartupSelection {
+    selected: StreamSource,
+    began: Instant,
+    video_received: bool,
+}
+impl StartupSelection {
+    fn new(selected: StreamSource) -> Self {
+        Self {
+            selected,
+            began: Instant::now(),
+            video_received: matches!(selected, StreamSource::None {}),
+        }
+    }
+    fn check_deadline(&self, elapsed: Duration) -> Result<()> {
+        ensure!(
+            self.video_received || elapsed < Duration::from_secs(15),
+            "source selection {:?} produced no video within 15 s",
+            self.selected
+        );
+        Ok(())
+    }
 }
 
 /// Try saved routes 1s apart, immediately advancing on failure, with a 20s overall cap.
@@ -307,7 +369,7 @@ where
     };
     ensure!(viewport.valid(), "invalid viewport");
     let (mut reader, mut writer) = link.into_split();
-    let (tx, mut out) = mpsc::channel::<Message>(128);
+    let (tx, mut out) = mpsc::channel::<Outgoing>(128);
     let (incoming, mut rx) = mpsc::channel::<Result<Message>>(32);
     let gap = Arc::new(AtomicBool::new(false));
     let received = Arc::new(AtomicU64::new(0));
@@ -316,9 +378,19 @@ where
     let errors = incoming.clone();
     tasks.0.push(tokio::spawn(async move {
         while let Some(m) = out.recv().await {
-            if let Err(e) = m.write(&mut writer).await {
+            let result = tokio::time::timeout(WRITE_TIMEOUT, m.message.write(&mut writer))
+                .await
+                .context("socket write stalled for 5 s")
+                .and_then(|r| r);
+            if let Err(e) = result {
+                if let Some(written) = m.written {
+                    let _ = written.send(Err(format!("{e:#}")));
+                }
                 let _ = errors.send(Err(anyhow::anyhow!("write failed: {e}"))).await;
                 return Err(e);
+            }
+            if let Some(written) = m.written {
+                let _ = written.send(Ok(()));
             }
         }
         writer.shutdown().await?;
@@ -369,6 +441,7 @@ where
         Duration::from_secs(1),
     );
     let mut ready = false;
+    let mut selection: Option<StartupSelection> = None;
     let mut streaming = false;
     let mut params: Option<Parameters> = None;
     let mut need_key = true;
@@ -440,7 +513,12 @@ where
                         }
                     },
                     Some(Command::Viewport(v))=>{ensure!(v.valid(),"invalid viewport");viewport=v;if ready {send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;}},
-                    Some(Command::Source(s))=>{if ready {send(&tx,Message::json(kind::SELECT_SOURCE,&s)?).await?;}},
+                    Some(Command::Source(s))=>{
+                        if ready {select_source(&tx,s).await?;}
+                        // An established static stream may send no new frame for
+                        // a repeated pick. Startup monitoring ends at its first video.
+                        if times.hello_first_frame_ms.is_none(){selection=Some(StartupSelection::new(s));}
+                    },
                     Some(Command::KeyMode(mode))=>{host.key_mode=mode;if let Some(s)=store {s.upsert(host.clone())?;}},
                 }
             },
@@ -449,11 +527,21 @@ where
                 match m.kind {
                     kind::WINDOW_LIST=>{
                         let catalog:serde_json::Value=serde_json::from_slice(&m.payload)?;
-                        if !ready {send(&tx,Message::json(kind::FETCH_MENU,&serde_json::json!({"token":1}))?).await?;send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;let selected=source(&catalog,&options.source)?;send(&tx,Message::json(kind::SELECT_SOURCE,&selected)?).await?;ready=true;streaming=true;host.last_connected=Some(wire::now());if let Some(s)=store{s.upsert(host.clone())?;}}
+                        if !ready {
+                            let selected=selection.as_ref().map(|s|Ok(s.selected)).unwrap_or_else(||source(&catalog,&options.source))
+                                .with_context(||format!("could not select requested source {:?}",options.source))?;
+                            tracing::info!(requested = %options.source, ?selected, "selecting source from catalog");
+                            send(&tx,Message::json(kind::FETCH_MENU,&serde_json::json!({"token":1}))?).await?;
+                            send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;
+                            select_source(&tx,selected).await?;
+                            selection=Some(StartupSelection::new(selected));
+                            ready=true;streaming=true;host.last_connected=Some(wire::now());if let Some(s)=store{s.upsert(host.clone())?;}
+                        }
                         if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Catalog(catalog))?;}
                     },
                     kind::PARAMETER_SETS=>if let Ok(p)=Parameters::parse(&m.payload) && params.as_ref()!=Some(&p) {decoder.configure(&p)?;params=Some(p);need_key=true;},
                     kind::FRAME=>{
+                        if let Some(s)=selection.as_mut(){s.video_received=true;}
                         second_frames+=1;ages.push(((wire::now()-m.timestamp)*1000.).max(0.) as i32);
                         times.hello_first_frame_ms.get_or_insert(elapsed*1000.);
                         if m.keyframe {times.first_keyframe_ms.get_or_insert(elapsed*1000.);}
@@ -477,6 +565,9 @@ where
                 }
             },
             _=tick.tick()=>{
+                if ready && let Some(s)=selection.as_ref() {
+                    s.check_deadline(s.began.elapsed())?;
+                }
                 send(&tx,Message::new(kind::PING,began.elapsed().as_secs_f64().to_be_bytes().to_vec())).await?;
                 if recovery.ask(elapsed,streaming,rtt.load(Ordering::Relaxed) as f64){send(&tx,Message::new(kind::KEYFRAME_REQUEST,vec![])).await?;keyframe_requests+=1;}
             },
@@ -579,6 +670,79 @@ pub async fn prepare(mut link: TlsLink<tokio::net::TcpStream>) -> Result<Prepare
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_deadline_allows_15_seconds_and_stops_on_video_or_deselection() {
+        let selected = StreamSource::Window { id: 42 };
+        let mut startup = StartupSelection::new(selected);
+        for millis in [0, 2_000, 4_000, 10_000, 14_999] {
+            startup
+                .check_deadline(Duration::from_millis(millis))
+                .unwrap();
+            assert_eq!(startup.selected, selected);
+        }
+        assert_eq!(
+            startup
+                .check_deadline(Duration::from_secs(15))
+                .unwrap_err()
+                .to_string(),
+            "source selection Window { id: 42 } produced no video within 15 s"
+        );
+        startup.video_received = true;
+        startup.check_deadline(Duration::from_secs(30)).unwrap();
+        StartupSelection::new(StreamSource::None {})
+            .check_deadline(Duration::from_secs(30))
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn selection_waits_for_socket_write_and_reports_writer_failure() {
+        let (tx, mut rx) = mpsc::channel::<Outgoing>(1);
+        let selected = StreamSource::Window { id: 42 };
+        let mut selecting = Box::pin(select_source(&tx, selected));
+        let outgoing = tokio::select! {
+            m = rx.recv() => m.unwrap(),
+            _ = &mut selecting => panic!("selection finished before write"),
+        };
+        assert_eq!(outgoing.message.kind, kind::SELECT_SOURCE);
+        assert_eq!(
+            serde_json::from_slice::<StreamSource>(&outgoing.message.payload).unwrap(),
+            selected
+        );
+        // Writer termination must fail immediately, instead of setting ready.
+        drop(outgoing);
+        assert!(
+            selecting
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("before writing source selection")
+        );
+
+        let writer = tokio::spawn(async move {
+            rx.recv()
+                .await
+                .unwrap()
+                .written
+                .unwrap()
+                .send(Err("socket write stalled for 5 s".into()))
+                .unwrap();
+            rx.recv()
+                .await
+                .unwrap()
+                .written
+                .unwrap()
+                .send(Ok(()))
+                .unwrap();
+        });
+        assert!(
+            select_source(&tx, selected)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("source selection write failed: socket write stalled for 5 s")
+        );
+        select_source(&tx, selected).await.unwrap();
+        writer.await.unwrap();
+    }
     #[tokio::test]
     async fn fragmented_headers_caps_and_unknown_kinds() {
         let (mut w, mut r) = tokio::io::duplex(32);
@@ -608,6 +772,7 @@ mod tests {
             StreamSource::Window { id: u32::MAX }
         );
         assert!(source(&v, "window:missing").is_err());
+        assert!(source(&v, "HELLO world").is_err());
         assert_eq!(sample(&mut vec![]), (-1, -1));
         assert_eq!(sample(&mut vec![10, 1, 3, 8]), (8, 10));
     }

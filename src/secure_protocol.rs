@@ -11,12 +11,54 @@ pub const ACK: u8 = 5;
 pub const FRAME: u8 = 6;
 pub const EMPTY: u8 = 7;
 pub const UNAVAILABLE: u8 = 8;
+pub const MAX_UNAVAILABLE_REASON: usize = 256;
 // A verified LockApp is still settling; clear the old picture without a warning.
 pub const SETTLING: u8 = 9;
 // Original device input was discarded on Default; forget host translator state too.
 pub const DEFAULT_INPUT: u8 = 10;
 // Keep a text request below one native batch, including temporary modifier ups.
 pub const MAX_TEXT_BYTES: usize = 192;
+/// Diagnostic text only: callers must use static checks or capture API errors,
+/// never pixels, authentication material, window titles, or client input.
+/// Wire format: UNAVAILABLE, u16 byte length (big endian), UTF-8 reason.
+pub fn unavailable(reason: &str) -> Vec<u8> {
+    let mut text = String::with_capacity(MAX_UNAVAILABLE_REASON);
+    for c in reason.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if text.len() + c.len_utf8() > MAX_UNAVAILABLE_REASON {
+            break;
+        }
+        text.push(c);
+    }
+    let mut bytes = vec![UNAVAILABLE];
+    if !text.is_empty() {
+        bytes.extend((text.len() as u16).to_be_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    bytes
+}
+/// Accept the legacy bare status; extended replies must be exact and bounded.
+pub fn unavailable_reason(bytes: &[u8]) -> Result<Option<&str>> {
+    ensure!(bytes.first() == Some(&UNAVAILABLE), "expected unavailable");
+    if bytes.len() == 1 {
+        return Ok(None);
+    }
+    ensure!(
+        (4..=3 + MAX_UNAVAILABLE_REASON).contains(&bytes.len()),
+        "unavailable reply size"
+    );
+    let len = u16::from_be_bytes([bytes[1], bytes[2]]) as usize;
+    ensure!(
+        (1..=MAX_UNAVAILABLE_REASON).contains(&len) && bytes.len() == 3 + len,
+        "unavailable reason length"
+    );
+    let text = std::str::from_utf8(&bytes[3..])?;
+    ensure!(
+        !text.chars().any(char::is_control),
+        "unavailable reason control character"
+    );
+    Ok(Some(text))
+}
 pub struct QueuedInput {
     pub key_mode: crate::input_policy::KeyMode,
     pub session: usize,
@@ -373,6 +415,54 @@ pub fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_reason_roundtrips_and_bounds_utf8_error_chains() {
+        assert_eq!(unavailable_reason(&[UNAVAILABLE]).unwrap(), None);
+        assert_eq!(unavailable(""), [UNAVAILABLE]);
+        let error =
+            anyhow::anyhow!("DXGI_ERROR_UNSUPPORTED (0x887A0004)").context("DuplicateOutput");
+        let reason = format!("{error:#}");
+        assert_eq!(
+            unavailable_reason(&unavailable(&reason)).unwrap(),
+            Some(reason.as_str())
+        );
+        for (reason, expected) in [
+            ("x".repeat(256), "x".repeat(256)),
+            ("x".repeat(257), "x".repeat(256)),
+            (
+                format!("{}éz", "x".repeat(254)),
+                format!("{}é", "x".repeat(254)),
+            ),
+            (format!("{}éz", "x".repeat(255)), "x".repeat(255)),
+            ("failure\r\n\0\tcheck".into(), "failure    check".into()),
+        ] {
+            let bytes = unavailable(&reason);
+            assert!(bytes.len() <= 3 + MAX_UNAVAILABLE_REASON);
+            assert_eq!(unavailable_reason(&bytes).unwrap(), Some(expected.as_str()));
+        }
+    }
+    #[test]
+    fn unavailable_reason_rejects_malformed_or_trailing_data() {
+        let bytes = unavailable("DuplicateOutput failed");
+        // One byte is intentionally the valid legacy form.
+        for n in (0..bytes.len()).filter(|n| *n != 1) {
+            assert!(unavailable_reason(&bytes[..n]).is_err());
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(unavailable_reason(&trailing).is_err());
+        for malformed in [
+            vec![EMPTY],
+            vec![UNAVAILABLE, 0, 0],
+            vec![UNAVAILABLE, 0, 1, 0xff],
+            vec![UNAVAILABLE, 0, 1, b'\n'],
+            vec![UNAVAILABLE, 0, 2, b'x'],
+            vec![UNAVAILABLE, 0xff, 0xff, b'x'],
+            [vec![UNAVAILABLE, 1, 1], vec![b'x'; 257]].concat(),
+        ] {
+            assert!(unavailable_reason(&malformed).is_err());
+        }
+    }
     #[test]
     fn only_explicit_presses_and_text_request_dismissal() {
         use crate::payloads::{InputEvent as E, PointerAction as P, ScrollPhase};

@@ -293,6 +293,8 @@ The tray's **Connect to a Device…** entry (above **Pair new device…**) launc
 session, with null standard handles and handle inheritance disabled. An elevated host refuses to launch a viewer and asks the user to start Sill normally. Direct elevated viewer launches are refused too. The host's Devices / paired-device list still means devices allowed to
 control this PC. Viewer crashes are confined to the child process.
 
+`viewer test` and `viewer drive` refuse an elevated (administrator) token because they decode remote video with FFmpeg; `viewer list` and `viewer pair` do not decode and run elevated.
+
 **Connect** merges saved hosts with persistent Bonjour discovery. It starts at
 640×460, has a 520×380 minimum, and remembers its frame in a new
 `connect-frame-v1.json`. The plain native list shows Nearby / Saved / Remote

@@ -436,6 +436,99 @@ async fn interactive_tls_controls_cursor_stats_and_ordered_disconnect() -> Resul
     Ok(())
 }
 
+// No listening socket: exercise the GUI's prepared-message handoff even when
+// loopback networking is prohibited by the sandbox.
+#[tokio::test]
+async fn interactive_startup_reports_ignored_pick_without_resending_over_in_memory_tls()
+-> Result<()> {
+    for (preflight, missing) in [(false, false), (true, false), (true, true)] {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let h = tempfile::tempdir()?;
+            let d = tempfile::tempdir()?;
+            let host = Identity::load(h.path())?;
+            let device = Identity::load(d.path())?;
+            let pin = host.fingerprint;
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(sill_core::tls::config(&host)?));
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(
+                sill_core::tls::client_config(&device, pin, "sill/1")?,
+            ));
+            let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+            let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let server = tokio::spawn(async move {
+                let mut link = TlsLink::new(acceptor.accept(server_io).await?)?;
+                assert_eq!(link.receive().await?.kind, kind::HELLO);
+                let catalog = serde_json::json!({"windows":[{"id":42,"title":"Untitled document"}],"active":{"none":{}}});
+                link.send(kind::HOST_SETTINGS, br#"{"os":"macos"}"#, sill_core::link::Lane::Control).await?;
+                link.send(kind::WINDOW_LIST, &serde_json::to_vec(&catalog)?, sill_core::link::Lane::Control).await?;
+                if missing {
+                    while let Ok(m) = link.receive().await {
+                        assert!(!matches!(m.kind, kind::FETCH_MENU | kind::VIEWPORT | kind::SELECT_SOURCE));
+                    }
+                    return Ok::<_, anyhow::Error>(());
+                }
+                let mut picks = 0;
+                let mut viewport = false;
+                loop {
+                    let Ok(m) = link.receive().await else {
+                        assert_eq!(picks, 1);
+                        return Ok::<_, anyhow::Error>(());
+                    };
+                    match m.kind {
+                        kind::HELLO => panic!("prepared GUI session sent a second Hello"),
+                        kind::VIEWPORT => viewport = true,
+                        kind::SELECT_SOURCE => {
+                            assert!(viewport);
+                            assert_eq!(serde_json::from_slice::<serde_json::Value>(&m.payload)?, serde_json::json!({"window":{"_0":42}}));
+                            picks += 1;
+                            assert_eq!(picks, 1, "source selection must not be re-sent");
+                            // A fresh catalog while the host is switching must
+                            // not replace or re-send the pending selection.
+                            link.send(kind::WINDOW_LIST, &serde_json::to_vec(&catalog)?, sill_core::link::Lane::Control).await?;
+                        }
+                        kind::PING => link.send(kind::PONG, &m.payload, sill_core::link::Lane::Control).await?,
+                        _ => {}
+                    }
+                }
+            });
+            let mut link = TlsLink::new(connector.connect("sill".try_into()?, client_io).await?)?;
+            let mut initial_messages = vec![];
+            if preflight {
+                link.send(kind::HELLO, b"{}", sill_core::link::Lane::Control).await?;
+                loop {
+                    let m = link.receive().await?;
+                    let last = m.kind == kind::WINDOW_LIST;
+                    initial_messages.push(m);
+                    if last { break; }
+                }
+            }
+            let mut saved: SavedHost = serde_json::from_value(serde_json::json!({
+                "id":sill_core::identity::encode(&pin), "name":"Fake Mac", "addresses":[], "port":7455
+            }))?;
+            let mut observer = LiveObserver::default();
+            let result = session::run_interactive(
+                link, &mut saved, None,
+                Options { source: if missing { "window:missing" } else { "window:Untitled" }.into(), initial_messages, ..Default::default() },
+                &mut FakeDecoder { configured: false, frames: 0 },
+                session::Interactive { commands: receiver, observer: &mut observer },
+            ).await;
+            if missing {
+                let reason = format!("{:#}", result.unwrap_err());
+                assert!(reason.contains("window:missing") && reason.contains("no window matches"));
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "source selection Window { id: 42 } produced no video within 15 s"
+                );
+                assert_eq!(observer.catalogs, 2);
+            }
+            drop(commands);
+            server.await??;
+            Ok::<_, anyhow::Error>(())
+        }).await??;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn address_preflight_reports_pairing_before_opening_a_stream() -> Result<()> {
     let d = tempfile::tempdir()?;
