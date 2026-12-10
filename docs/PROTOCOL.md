@@ -294,6 +294,26 @@ Sent on `sill/1` sessions right after kind 16 (`HOST_SETTINGS`) and whenever hos
 
 ---
 
+### P0 desktop capability extensions
+
+Hello (kind 23) optionally carries `platform` (`macos`, `windows`, `android`,
+`ios`) and `keys`. Only `keys: "exact"` selects literal GUI keys on the Windows
+host: HID `0xE3`/`0xE7` inject `VK_LWIN`/`VK_RWIN`, and modifier bit 20 injects
+Win. Missing or any other `keys` value retains the Command-to-Ctrl alias.
+`platform` is informational and does not choose the key mode.
+
+Windows HOST_SETTINGS (kind 16) includes top-level `"os":"windows"`. Kind 18
+includes that field in the **inner signed MacInfo bytes**, with the envelope
+unchanged. Android's `HostSettingsState.parse` (`Payloads.kt:319–366`) and
+`MacInfo.parse` (`Payloads.kt:470–481`) request named fields using
+`org.json.JSONObject.get*`/`opt*`; they leave unknown keys unused, so `os` is
+backward compatible ([JSONObject API](https://developer.android.com/reference/org/json/JSONObject)).
+The signature still covers the original decoded `info` bytes; unknown fields
+must be retained by any verifier that reserializes. The Rust host serializes
+through `serde_json::Value` before signing; the golden corpus checks a parse and
+reserialization of that value also verifies. Reordering keys with a different
+encoder is not a general substitute for verifying the original signed bytes.
+
 ## 3. Session Framing, Startup Order, Liveness & Goodbye
 
 ### 3.1 Wire Framing (14-Byte Big-Endian Header)

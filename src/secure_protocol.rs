@@ -11,13 +11,56 @@ pub const ACK: u8 = 5;
 pub const FRAME: u8 = 6;
 pub const EMPTY: u8 = 7;
 pub const UNAVAILABLE: u8 = 8;
+pub const MAX_UNAVAILABLE_REASON: usize = 256;
 // A verified LockApp is still settling; clear the old picture without a warning.
 pub const SETTLING: u8 = 9;
 // Original device input was discarded on Default; forget host translator state too.
 pub const DEFAULT_INPUT: u8 = 10;
 // Keep a text request below one native batch, including temporary modifier ups.
 pub const MAX_TEXT_BYTES: usize = 192;
+/// Diagnostic text only: callers must use static checks or capture API errors,
+/// never pixels, authentication material, window titles, or client input.
+/// Wire format: UNAVAILABLE, u16 byte length (big endian), UTF-8 reason.
+pub fn unavailable(reason: &str) -> Vec<u8> {
+    let mut text = String::with_capacity(MAX_UNAVAILABLE_REASON);
+    for c in reason.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if text.len() + c.len_utf8() > MAX_UNAVAILABLE_REASON {
+            break;
+        }
+        text.push(c);
+    }
+    let mut bytes = vec![UNAVAILABLE];
+    if !text.is_empty() {
+        bytes.extend((text.len() as u16).to_be_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    bytes
+}
+/// Accept the legacy bare status; extended replies must be exact and bounded.
+pub fn unavailable_reason(bytes: &[u8]) -> Result<Option<&str>> {
+    ensure!(bytes.first() == Some(&UNAVAILABLE), "expected unavailable");
+    if bytes.len() == 1 {
+        return Ok(None);
+    }
+    ensure!(
+        (4..=3 + MAX_UNAVAILABLE_REASON).contains(&bytes.len()),
+        "unavailable reply size"
+    );
+    let len = u16::from_be_bytes([bytes[1], bytes[2]]) as usize;
+    ensure!(
+        (1..=MAX_UNAVAILABLE_REASON).contains(&len) && bytes.len() == 3 + len,
+        "unavailable reason length"
+    );
+    let text = std::str::from_utf8(&bytes[3..])?;
+    ensure!(
+        !text.chars().any(char::is_control),
+        "unavailable reason control character"
+    );
+    Ok(Some(text))
+}
 pub struct QueuedInput {
+    pub key_mode: crate::input_policy::KeyMode,
     pub session: usize,
     pub event: crate::payloads::InputEvent,
     pub gate: crate::lock_policy::Snapshot,
@@ -373,6 +416,54 @@ pub fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 mod tests {
     use super::*;
     #[test]
+    fn unavailable_reason_roundtrips_and_bounds_utf8_error_chains() {
+        assert_eq!(unavailable_reason(&[UNAVAILABLE]).unwrap(), None);
+        assert_eq!(unavailable(""), [UNAVAILABLE]);
+        let error =
+            anyhow::anyhow!("DXGI_ERROR_UNSUPPORTED (0x887A0004)").context("DuplicateOutput");
+        let reason = format!("{error:#}");
+        assert_eq!(
+            unavailable_reason(&unavailable(&reason)).unwrap(),
+            Some(reason.as_str())
+        );
+        for (reason, expected) in [
+            ("x".repeat(256), "x".repeat(256)),
+            ("x".repeat(257), "x".repeat(256)),
+            (
+                format!("{}éz", "x".repeat(254)),
+                format!("{}é", "x".repeat(254)),
+            ),
+            (format!("{}éz", "x".repeat(255)), "x".repeat(255)),
+            ("failure\r\n\0\tcheck".into(), "failure    check".into()),
+        ] {
+            let bytes = unavailable(&reason);
+            assert!(bytes.len() <= 3 + MAX_UNAVAILABLE_REASON);
+            assert_eq!(unavailable_reason(&bytes).unwrap(), Some(expected.as_str()));
+        }
+    }
+    #[test]
+    fn unavailable_reason_rejects_malformed_or_trailing_data() {
+        let bytes = unavailable("DuplicateOutput failed");
+        // One byte is intentionally the valid legacy form.
+        for n in (0..bytes.len()).filter(|n| *n != 1) {
+            assert!(unavailable_reason(&bytes[..n]).is_err());
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(unavailable_reason(&trailing).is_err());
+        for malformed in [
+            vec![EMPTY],
+            vec![UNAVAILABLE, 0, 0],
+            vec![UNAVAILABLE, 0, 1, 0xff],
+            vec![UNAVAILABLE, 0, 1, b'\n'],
+            vec![UNAVAILABLE, 0, 2, b'x'],
+            vec![UNAVAILABLE, 0xff, 0xff, b'x'],
+            [vec![UNAVAILABLE, 1, 1], vec![b'x'; 257]].concat(),
+        ] {
+            assert!(unavailable_reason(&malformed).is_err());
+        }
+    }
+    #[test]
     fn only_explicit_presses_and_text_request_dismissal() {
         use crate::payloads::{InputEvent as E, PointerAction as P, ScrollPhase};
         for down in [false, true] {
@@ -653,18 +744,27 @@ mod tests {
 /// The helper separately owns only inputs that SendInput actually accepted.
 #[derive(Default)]
 pub struct Translator {
+    key_mode: crate::input_policy::KeyMode,
     keys: std::collections::BTreeMap<u16, u16>,
     scroll_x: f64,
     scroll_y: f64,
 }
 impl Translator {
+    pub fn new(key_mode: crate::input_policy::KeyMode) -> Self {
+        Self {
+            key_mode,
+            ..Self::default()
+        }
+    }
     pub fn translate(
         &mut self,
         event: &crate::payloads::InputEvent,
         rect: Rect,
         key: impl Fn(u16, bool) -> NativeInput,
     ) -> Vec<NativeInput> {
-        use crate::input_policy::{held_modifier, hid, is_modifier, scroll_delta};
+        use crate::input_policy::{
+            held_modifier, hid_for_mode, is_modifier, modifier_keys, scroll_delta,
+        };
         use crate::payloads::{InputEvent as E, PointerAction as P};
         match event {
             E::Key {
@@ -672,7 +772,7 @@ impl Translator {
                 down,
                 modifiers,
             } => {
-                let Some(vk) = hid(*hid_usage) else {
+                let Some(vk) = hid_for_mode(*hid_usage, self.key_mode) else {
                     return vec![];
                 };
                 if !down && !self.keys.contains_key(hid_usage) {
@@ -680,7 +780,7 @@ impl Translator {
                 }
                 let mut temporary = vec![];
                 if *down && !is_modifier(vk) {
-                    for (bit, m) in [(17, 0xa0), (18, 0xa2), (19, 0xa4), (20, 0xa2)] {
+                    for (bit, m) in modifier_keys(self.key_mode) {
                         if modifiers & (1 << bit) != 0
                             && !held_modifier(&self.keys, m)
                             && !temporary.contains(&m)
@@ -988,6 +1088,7 @@ mod queue_tests {
     };
     fn item(session: usize, event: InputEvent) -> QueuedInput {
         QueuedInput {
+            key_mode: crate::input_policy::KeyMode::Alias,
             session,
             event,
             gate: Snapshot {
@@ -1107,5 +1208,70 @@ mod queue_tests {
             }
         )));
         assert!(q.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod key_mode_tests {
+    use super::*;
+    use crate::{input_policy::KeyMode, payloads::InputEvent};
+    fn key(vk: u16, down: bool) -> NativeInput {
+        NativeInput::Key {
+            vk: vk & 0xff,
+            scan: 0,
+            flags: u32::from(vk & 0x100 != 0) | if down { 0 } else { 2 },
+        }
+    }
+    #[test]
+    fn secure_command_flags_gui_ownership_and_text_release() {
+        let rect = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        for (mode, left, right) in [
+            (KeyMode::Alias, 0xa2, 0x1a3),
+            (KeyMode::Exact, 0x15b, 0x15c),
+        ] {
+            let mut translator = Translator::new(mode);
+            let event = |hid_usage, down, modifiers| InputEvent::Key {
+                hid_usage,
+                down,
+                modifiers,
+            };
+            assert_eq!(
+                translator.translate(&event(6, true, 1 << 20), rect, key),
+                vec![key(left, true), key(0x43, true), key(left, false)]
+            );
+            assert_eq!(
+                translator.translate(&event(6, false, 1 << 20), rect, key),
+                vec![key(0x43, false)]
+            );
+            for (usage, vk) in [(0xe3, left), (0xe7, right)] {
+                assert_eq!(
+                    translator.translate(&event(usage, true, 0), rect, key),
+                    vec![key(vk, true)]
+                );
+                // A held GUI key owns the Command modifier, so no temporary duplicate.
+                assert_eq!(
+                    translator.translate(&event(6, true, 1 << 20), rect, key),
+                    vec![key(0x43, true)]
+                );
+                translator.translate(&event(6, false, 0), rect, key);
+                assert_eq!(
+                    translator.translate(&event(usage, false, 0), rect, key),
+                    vec![key(vk, false)]
+                );
+            }
+            translator.translate(&event(0xe3, true, 0), rect, key);
+            let text = translator.translate(&InputEvent::Text { text: "a".into() }, rect, key);
+            assert_eq!(text.first(), Some(&key(left, false)));
+            assert!(
+                translator
+                    .translate(&event(0xe3, false, 0), rect, key)
+                    .is_empty()
+            );
+        }
     }
 }

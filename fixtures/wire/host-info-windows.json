@@ -1,0 +1,11 @@
+{
+  "keyframe": false,
+  "kind": 18,
+  "note": "Signed inner os=windows; P-256 test scalar is 32 bytes of 01.",
+  "payload": {
+    "info": "eyJhZGRyZXNzZXMiOlt7Imhvc3QiOiIxMDAuMTAxLjEwMi4xMDMiLCJraW5kIjoidnBuIiwicG9ydCI6NzQ1NSwidmlhIjoiVGFpbHNjYWxlIn1dLCJpbnRlcm5ldCI6ZmFsc2UsImlzc3VlZEF0IjoxNzY1MzAwMDAwLjUsIm1hY0lEIjoiWjFCVFdLUFBXRDczNlhHVCIsIm5hbWUiOiJteS1wYyIsIm9zIjoid2luZG93cyIsInJlbW90ZUFjY2VzcyI6dHJ1ZSwicmVtb3RlUG9ydCI6NzQ1NSwidiI6MX0=",
+    "key": "BG/wO5SSQc4drdQ1GeaWDgqFtBppoFwygQOqK84VlMoWPE91OlW/AdxT9sCwx+7ni0DG/30lqW4igrmJzvccFEo=",
+    "sig": "MEUCIE4OBVUcHjmlnNkG8IdceHGJU8t39y2dmXo0mQcHhr0tAiEAgEszeMJcGKnV1tl3evv6Xwflo+8PetHZsf8hRMOuKCI="
+  },
+  "timestamp": 1765300000.5
+}

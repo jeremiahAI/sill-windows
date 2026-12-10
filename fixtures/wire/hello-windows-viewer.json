@@ -1,0 +1,18 @@
+{
+  "keyframe": false,
+  "kind": 23,
+  "note": "Desktop viewer opts into literal GUI keys.",
+  "payload": {
+    "appVersion": "0.1.0",
+    "audio": [
+      "aac-eld"
+    ],
+    "build": "1",
+    "device": "my-pc",
+    "keys": "exact",
+    "platform": "windows",
+    "protocol": 1,
+    "textFocus": 1
+  },
+  "timestamp": 1765300000.5
+}

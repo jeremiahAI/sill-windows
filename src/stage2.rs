@@ -1,10 +1,8 @@
 //! Platform-independent stage 2 wire shapes, checked against the unmodified Kotlin client.
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use p256::{
-    ecdsa::{Signature, SigningKey, signature::Signer},
-    pkcs8::DecodePrivateKey,
-};
+#[cfg(test)]
+use p256::ecdsa::{Signature, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,13 +25,7 @@ pub fn next_display_index(index: usize, count: usize) -> usize {
     let n = count.max(1);
     (index.min(n - 1) + 1) % n
 }
-pub fn address_literal(address: &str) -> String {
-    if address.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{address}]")
-    } else {
-        address.into()
-    }
-}
+pub use crate::pairing::address_literal;
 /// Permanent content failures are consumed once; lock contention has a bounded retry budget.
 #[derive(Default)]
 pub struct ClipboardReadProgress {
@@ -64,21 +56,16 @@ pub struct WindowCommand {
 }
 
 pub fn cursor_blob(hot_x: f32, hot_y: f32, width: f32, height: f32, png: &[u8]) -> Result<Vec<u8>> {
-    ensure!(
-        [hot_x, hot_y, width, height].iter().all(|v| v.is_finite()) && width > 0. && height > 0.,
-        "invalid cursor dimensions"
-    );
-    ensure!(
-        !png.is_empty() && png.len() <= CONTROL_CAP - 16,
-        "cursor PNG size"
-    );
-    let mut blob = Vec::with_capacity(16 + png.len());
-    for v in [hot_x, hot_y, width, height] {
-        blob.extend(v.to_be_bytes());
+    crate::payloads::CursorShape {
+        hot_x,
+        hot_y,
+        width,
+        height,
+        png: png.to_vec(),
     }
-    blob.extend(png);
-    Ok(blob)
+    .encode()
 }
+
 pub fn icon_blob(bundle_id: &str, png: &[u8]) -> Result<Vec<u8>> {
     ensure!(
         bundle_id.len() <= u16::MAX as usize
@@ -98,11 +85,10 @@ pub fn discovery_txt(key: &[u8; 32], nonce: &[u8; 6]) -> BTreeMap<String, String
     ])
 }
 pub fn signed_info(private_key: &[u8], info: &[u8]) -> Result<Value> {
-    let key = SigningKey::from_pkcs8_der(private_key)?;
-    let sig: Signature = key.sign(info);
-    Ok(
-        json!({"info":STANDARD.encode(info), "key":STANDARD.encode(key.verifying_key().to_encoded_point(false).as_bytes()), "sig":STANDARD.encode(sig.to_der().as_bytes())}),
-    )
+    Ok(serde_json::to_value(sill_core::host_info::sign(
+        private_key,
+        info,
+    )?)?)
 }
 pub fn usable_addresses(lines: &str) -> Vec<String> {
     use std::net::IpAddr;
@@ -153,7 +139,7 @@ pub fn mac_info(
     signed_info(
         &id.private_key,
         &serde_json::to_vec(
-            &json!({"v":1,"macID":crate::identity::mac_id(&id.fingerprint),"name":name,"issuedAt":crate::wire::now(),"remoteAccess":true,"remotePort":port,"internet":false,"addresses":addresses}),
+            &json!({"v":1,"os":"windows","macID":crate::identity::mac_id(&id.fingerprint),"name":name,"issuedAt":crate::wire::now(),"remoteAccess":true,"remotePort":port,"internet":false,"addresses":addresses}),
         )?,
     )
 }
@@ -376,7 +362,7 @@ mod tests {
             pkcs8::EncodePublicKey,
         };
         let dir = tempfile::tempdir().unwrap();
-        let identity = crate::identity::Identity::load(dir.path()).unwrap();
+        let identity = crate::identity::load(dir.path()).unwrap();
         let value = mac_info(&identity, "my-pc", &["100.101.102.103".into()], 7455).unwrap();
         let key = STANDARD.decode(value["key"].as_str().unwrap()).unwrap();
         let public = p256::PublicKey::from_sec1_bytes(&key).unwrap();
@@ -392,6 +378,10 @@ mod tests {
             info["macID"],
             crate::identity::mac_id(&identity.fingerprint)
         );
+        assert_eq!(info["os"], "windows");
+        VerifyingKey::from(public)
+            .verify(&serde_json::to_vec(&info).unwrap(), &sig)
+            .unwrap();
         assert_eq!(info["addresses"][0]["kind"], "vpn");
         assert_eq!(info["remotePort"], 7455);
     }
