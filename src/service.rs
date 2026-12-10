@@ -8,6 +8,38 @@ pub const NAME: &str = "SillWindowsService";
 pub const PIPE: &str = r"\\.\pipe\SillWindowsService";
 pub const MAX_LINE: usize = 1024;
 pub const IDLE: Duration = Duration::from_secs(30);
+/// Called only by the LocalSystem broker after checking its authenticated lease.
+#[cfg(windows)]
+pub(crate) fn send_sas() -> Result<()> {
+    use anyhow::Context;
+    use windows::{
+        Win32::{Foundation::FreeLibrary, System::LibraryLoader::*},
+        core::{BOOL, s, w},
+    };
+    ensure!(
+        matches!(crate::install::software_sas_policy()?, Some(1 | 3)),
+        "SoftwareSASGeneration policy does not allow services (expected DWORD 1 or 3); rerun Sill install as Administrator"
+    );
+    unsafe {
+        // System32-only search: never load a DLL from the working directory/PATH.
+        let module = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            .context("SAS unavailable: could not load System32\\sas.dll")?;
+        struct Library(windows::Win32::Foundation::HMODULE);
+        impl Drop for Library {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = FreeLibrary(self.0);
+                }
+            }
+        }
+        let library = Library(module);
+        let address = GetProcAddress(library.0, s!("SendSAS"))
+            .context("SAS unavailable: sas.dll has no SendSAS export")?;
+        let send: unsafe extern "system" fn(BOOL) = std::mem::transmute(address);
+        send(BOOL(0)); // VOID API: success acknowledges the call, not the desktop transition.
+    }
+    Ok(())
+}
 /// False only when the process has certainly exited; unknown counts as alive.
 #[cfg(windows)]
 pub fn process_alive(pid: u32) -> bool {
@@ -40,6 +72,7 @@ pub enum Request {
     DisplayOff,
     SecureOn,
     SecureOff,
+    SendSas,
     Status,
     Version,
 }
@@ -158,6 +191,24 @@ impl Lease {
             .is_some_and(|t| now.saturating_duration_since(t) >= IDLE)
     }
 }
+/// Machine-wide limit: lease renewals, releases and changes of owner must not reset it.
+#[derive(Default)]
+pub struct SasLimiter(Option<Instant>);
+impl SasLimiter {
+    pub fn admit(&mut self, lease: &Lease, pid: u32, now: Instant) -> Result<()> {
+        ensure!(
+            lease.owns(pid) && !lease.expired(now),
+            "SAS requires the current secure host lease"
+        );
+        ensure!(
+            self.0
+                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1)),
+            "SAS rate limited to one request per second"
+        );
+        self.0 = Some(now);
+        Ok(())
+    }
+}
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -218,7 +269,10 @@ mod platform {
                         ),
                     }
                 };
-            if matches!(request, Request::SecureOn | Request::SecureOff) {
+            if matches!(
+                request,
+                Request::SecureOn | Request::SecureOff | Request::SendSas
+            ) {
                 crate::secure::verify_broker_server(HANDLE(pipe.as_raw_handle()))?;
             }
             // Do not allow a client-side pipe open to impersonate this host.
@@ -287,6 +341,7 @@ mod platform {
         lease: Lease,
         mode: Option<Mode>,
         secure: crate::secure::Keeper,
+        sas: SasLimiter,
     }
     impl Broker {
         fn response(&self, note: Option<String>) -> Response {
@@ -378,6 +433,21 @@ mod platform {
                         secure_pid: None,
                     });
                 }
+                Request::SendSas => {
+                    self.secure.sas(pid, &mut self.sas)?;
+                    // SAS does not depend on a virtual display being installed/enabled.
+                    return Ok(Response {
+                        ok: true,
+                        version: 1,
+                        enabled: self.mode.is_some(),
+                        device: None,
+                        mode: self.mode,
+                        note: None,
+                        secure_pipe: None,
+                        secure_token: None,
+                        secure_pid: None,
+                    });
+                }
                 Request::Status | Request::Version => {}
             }
             Ok(self.response(None))
@@ -394,6 +464,7 @@ mod platform {
             lease: Lease::default(),
             mode: None,
             secure: crate::secure::Keeper::default(),
+            sas: SasLimiter::default(),
         };
         let mut cleanup_pending = true; // boot / recovery of a killed service
         let mut server = pipe()?;
@@ -451,7 +522,10 @@ mod platform {
                     }
                     let request = Request::parse(&bytes)?;
                     let mut session = None;
-                    if matches!(request, Request::SecureOn | Request::SecureOff) {
+                    if matches!(
+                        request,
+                        Request::SecureOn | Request::SecureOff | Request::SendSas
+                    ) {
                         let (verified_pid, verified_session) = crate::secure::verify_client(
                             HANDLE(server.as_raw_handle()),
                             crate::session_lock::console_session(),
@@ -466,7 +540,10 @@ mod platform {
             let response = match result {
                 Ok(Ok((_pid, _session, ref request)))
                     if cleanup_pending
-                        && !matches!(request, Request::SecureOn | Request::SecureOff) =>
+                        && !matches!(
+                            request,
+                            Request::SecureOn | Request::SecureOff | Request::SendSas
+                        ) =>
                 {
                     broker.response(Some("driver cleanup pending; retry".into()))
                 }
@@ -596,6 +673,7 @@ mod tests {
             Request::DisplayOff,
             Request::SecureOn,
             Request::SecureOff,
+            Request::SendSas,
         ] {
             let line = format!("{}\n", serde_json::to_string(&r).unwrap());
             assert_eq!(Request::parse(line.as_bytes()).unwrap(), r);
@@ -623,6 +701,109 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Response>(&r.line().unwrap()).unwrap(),
             r
+        );
+    }
+    #[test]
+    fn sas_encoding_is_strict_and_uses_versioned_reply() {
+        assert_eq!(
+            serde_json::to_string(&Request::SendSas).unwrap(),
+            r#"{"command":"send_sas"}"#
+        );
+        for bad in [
+            "{\"command\":\"send_sas\",\"pid\":42}\n",
+            "{\"command\":\"send_sas\",\"as_user\":true}\n",
+            "{\"command\":\"send_sas\"}",
+            "{\"command\":\"send_sas\"}\n{}\n",
+        ] {
+            assert!(Request::parse(bad.as_bytes()).is_err());
+        }
+        for note in [
+            None,
+            Some("SoftwareSASGeneration policy does not allow services".to_owned()),
+        ] {
+            let response = Response {
+                ok: note.is_none(),
+                version: 1,
+                enabled: false,
+                device: None,
+                mode: None,
+                note,
+                secure_pipe: None,
+                secure_token: None,
+                secure_pid: None,
+            };
+            assert_eq!(
+                serde_json::from_slice::<Response>(&response.line().unwrap()).unwrap(),
+                response
+            );
+            assert!(
+                !String::from_utf8(response.line().unwrap())
+                    .unwrap()
+                    .contains("secure_token")
+            );
+        }
+    }
+    #[test]
+    fn sas_repeated_presses_are_rate_limited_across_lease_changes() {
+        use crate::{
+            input_policy::{CadAction, CadChord},
+            payloads::InputEvent,
+        };
+        let mut limiter = SasLimiter::default();
+        let mut lease = Lease::default();
+        let now = Instant::now();
+        assert!(limiter.admit(&lease, 10, now).is_err());
+        lease.claim(10, now, |_| true).unwrap();
+        assert!(limiter.admit(&lease, 11, now).is_err());
+        let mut chord = CadChord::default();
+        for (ms, permitted) in [(0, true), (999, false), (1000, true)] {
+            assert_eq!(
+                chord.filter(
+                    &InputEvent::Key {
+                        hid_usage: 0x4c,
+                        down: true,
+                        modifiers: (1 << 18) | (1 << 19)
+                    },
+                    true
+                ),
+                CadAction::Request
+            );
+            assert_eq!(
+                limiter
+                    .admit(&lease, 10, now + Duration::from_millis(ms))
+                    .is_ok(),
+                permitted
+            );
+            assert_eq!(
+                chord.filter(
+                    &InputEvent::Key {
+                        hid_usage: 0x4c,
+                        down: false,
+                        modifiers: 0
+                    },
+                    true
+                ),
+                CadAction::Swallow
+            );
+        }
+        assert!(lease.release(10));
+        lease
+            .claim(11, now + Duration::from_millis(1100), |_| true)
+            .unwrap();
+        assert!(
+            limiter
+                .admit(&lease, 11, now + Duration::from_millis(1100))
+                .is_err()
+        );
+        assert!(
+            limiter
+                .admit(&lease, 11, now + Duration::from_secs(2))
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .admit(&lease, 11, now + IDLE + Duration::from_secs(2))
+                .is_err()
         );
     }
     #[test]

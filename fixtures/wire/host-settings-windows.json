@@ -1,0 +1,37 @@
+{
+  "keyframe": false,
+  "kind": 16,
+  "note": "Windows host settings with an active 1080p stream.",
+  "payload": {
+    "away": {
+      "awayBitrate": 15000000,
+      "awayCaptureScale": 1.0,
+      "awayRunning": false,
+      "homeBitrate": 15000000,
+      "homeCaptureScale": 1.0,
+      "thisConnectionAway": false
+    },
+    "os": "windows",
+    "persistent": true,
+    "sessionPaired": true,
+    "settings": {
+      "bitrate": 15000000,
+      "captureScale": 1.0,
+      "maxFPS": 60,
+      "prioritizeSpeed": false,
+      "sendAudio": false,
+      "virtualDisplay": false
+    },
+    "softwareEncoder": false,
+    "stream": {
+      "fps": 60,
+      "height": 1080,
+      "mbps": 15,
+      "onVirtualDisplay": false,
+      "width": 1920
+    },
+    "virtualDisplayAvailable": false,
+    "virtualDisplayNote": "Virtual Display requires the Sill Windows service and driver. Run sill-windows install as Administrator."
+  },
+  "timestamp": 1765300000.5
+}

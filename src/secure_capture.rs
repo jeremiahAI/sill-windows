@@ -264,20 +264,20 @@ struct Duplication {
 impl Duplication {
     fn new() -> Result<Self> {
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
             for i in 0..64 {
                 let adapter = match factory.EnumAdapters1(i) {
                     Ok(a) => a,
                     Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(e).context("EnumAdapters1"),
                 };
                 for j in 0..64 {
                     let output = match adapter.EnumOutputs(j) {
                         Ok(o) => o,
                         Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
-                        Err(e) => return Err(e.into()),
+                        Err(e) => return Err(e).context("EnumOutputs"),
                     };
-                    let desc = output.GetDesc()?;
+                    let desc = output.GetDesc().context("DXGI output GetDesc")?;
                     if !desc.AttachedToDesktop.as_bool() {
                         continue;
                     }
@@ -298,13 +298,15 @@ impl Duplication {
                             .unwrap_or(desc.DeviceName.len())],
                     );
                     ensure!(
-                        crate::vdd::real_source(&name)?,
+                        crate::vdd::real_source(&name).context("vdd::real_source")?,
                         "primary output is not a verified real monitor"
                     );
-                    let a: IDXGIAdapter = adapter.cast()?;
-                    let device = Device::with_adapter(Some(&a))?;
-                    let output: IDXGIOutput1 = output.cast()?;
-                    let duplication = output.DuplicateOutput(&device.d3d)?;
+                    let a: IDXGIAdapter = adapter.cast().context("IDXGIAdapter cast")?;
+                    let device = Device::with_adapter(Some(&a)).context("DDA adapter device")?;
+                    let output: IDXGIOutput1 = output.cast().context("IDXGIOutput1 cast")?;
+                    let duplication = output
+                        .DuplicateOutput(&device.d3d)
+                        .context("DuplicateOutput")?;
                     ensure!(
                         duplication.GetDesc().Rotation == DXGI_MODE_ROTATION_IDENTITY,
                         "rotated secure output is not supported"
@@ -340,21 +342,30 @@ impl Duplication {
             texture.GetDesc(&mut desc);
             let size = crate::secure_protocol::fit_size(desc.Width, desc.Height, max_w, max_h);
             if self.size != size || self.converter.is_none() {
-                self.converter = Some(Converter::new(
-                    &self.device,
-                    desc.Width,
-                    desc.Height,
-                    size.0,
-                    size.1,
-                    30,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                )?);
+                self.converter = Some(
+                    Converter::new(
+                        &self.device,
+                        desc.Width,
+                        desc.Height,
+                        size.0,
+                        size.1,
+                        30,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                    )
+                    .context("DDA converter initialization")?,
+                );
                 self.size = size;
             }
-            let scaled = self.converter.as_ref().unwrap().convert(texture)?;
+            let scaled = self
+                .converter
+                .as_ref()
+                .unwrap()
+                .convert(texture)
+                .context("DDA texture conversion")?;
             let bgra = self
                 .device
-                .bgra(&scaled, size.0, size.1, &mut self.staging)?;
+                .bgra(&scaled, size.0, size.1, &mut self.staging)
+                .context("DDA BGRA readback")?;
             let pixels = Pixels {
                 width: size.0,
                 height: size.1,
@@ -366,7 +377,10 @@ impl Duplication {
     }
     fn validate_output(&self) -> Result<()> {
         unsafe {
-            let current = self.output.GetDesc()?;
+            let current = self
+                .output
+                .GetDesc()
+                .context("validate DXGI output GetDesc")?;
             let mut monitor = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -401,7 +415,7 @@ impl Duplication {
                 .AcquireNextFrame(0, &mut info, &mut resource)
             {
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(()),
-                Err(e) => Err(e.into()),
+                Err(e) => Err(e).context("DDA probe AcquireNextFrame"),
                 Ok(()) => {
                     // Preserve repaints seen during the hold, without replacing
                     // the held pixels or restarting their release timer.
@@ -409,7 +423,11 @@ impl Duplication {
                         if info.AccumulatedFrames > 0 || info.LastPresentTime != 0 {
                             let texture: ID3D11Texture2D =
                                 resource.as_ref().context("DDA probe resource")?.cast()?;
-                            self.last_texture = Some(self.device.copy(&texture)?);
+                            self.last_texture = Some(
+                                self.device
+                                    .copy(&texture)
+                                    .context("DDA probe texture copy")?,
+                            );
                             self.dirty = true;
                         }
                         Ok(())
@@ -417,7 +435,7 @@ impl Duplication {
                     drop(resource);
                     let released = self.duplication.ReleaseFrame();
                     copied?;
-                    released?;
+                    released.context("DDA probe ReleaseFrame")?;
                     Ok(())
                 }
             }
@@ -445,7 +463,7 @@ impl Duplication {
                         Ok(None)
                     };
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(e).context("AcquireNextFrame"),
                 Ok(()) => {}
             }
             // Only copy while holding the DDA frame; render after ReleaseFrame.
@@ -457,12 +475,12 @@ impl Duplication {
                     return Ok(false);
                 }
                 let texture: ID3D11Texture2D = resource.context("DDA frame resource")?.cast()?;
-                self.last_texture = Some(self.device.copy(&texture)?);
+                self.last_texture = Some(self.device.copy(&texture).context("DDA texture copy")?);
                 Ok(true)
             })();
             let released = self.duplication.ReleaseFrame();
             let copied = copied?;
-            released?;
+            released.context("ReleaseFrame")?;
             if (copied || force)
                 && let Some(texture) = self.last_texture.clone()
             {

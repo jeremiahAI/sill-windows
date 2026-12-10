@@ -175,3 +175,91 @@ mod tests {
         assert!(v.client_auth_mandatory());
     }
 }
+
+#[derive(Debug)]
+struct PinnedServer {
+    pin: Option<[u8; 32]>,
+    signatures: P256Clients,
+}
+impl rustls::client::danger::ServerCertVerifier for PinnedServer {
+    fn verify_server_cert(
+        &self,
+        end: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, Error> {
+        use subtle::ConstantTimeEq;
+        let fp = identity::fingerprint(end.as_ref())
+            .map_err(|_| Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+        if self.pin.is_some_and(|pin| !bool::from(fp.ct_eq(&pin))) {
+            return Err(Error::General("host SPKI pin mismatch".into()));
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.signatures.verify_tls12_signature(msg, cert, dss)
+    }
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.signatures.verify_tls13_signature(msg, cert, dss)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.signatures.supported_verify_schemes()
+    }
+}
+/// TLS 1.3 with mutual P-256 identity, SPKI pinning, and no session resumption.
+/// Dial with SNI `sill`; TlsLink checks the negotiated Sill ALPN after handshake.
+pub fn client_config(id: &Identity, pin: [u8; 32], alpn: &str) -> Result<rustls::ClientConfig> {
+    client_config_inner(id, Some(pin), alpn)
+}
+/// Code pairing authenticates the initially unpinned P-256 host with both HMAC proofs.
+/// This entry point cannot be used for a session.
+pub fn pairing_client_config(id: &Identity) -> Result<rustls::ClientConfig> {
+    client_config_inner(id, None, "sill-pair/1")
+}
+/// Explicit address connections to plain hosts may have no saved server pin.
+/// Real hosts still require a paired client certificate and reject this before
+/// startup. Callers must prefer an existing saved pin and never downgrade it.
+pub fn plain_client_config(id: &Identity) -> Result<rustls::ClientConfig> {
+    client_config_inner(id, None, "sill/1")
+}
+fn client_config_inner(
+    id: &Identity,
+    pin: Option<[u8; 32]>,
+    alpn: &str,
+) -> Result<rustls::ClientConfig> {
+    anyhow::ensure!(
+        matches!(alpn, "sill/1" | "sill-pair/1"),
+        "unexpected Sill ALPN"
+    );
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = PinnedServer {
+        pin,
+        signatures: P256Clients {
+            provider: provider.clone(),
+            roots: vec![],
+        },
+    };
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_auth_cert(
+            vec![CertificateDer::from(id.certificate.clone())],
+            PrivatePkcs8KeyDer::from(id.private_key.clone()).into(),
+        )?;
+    config.alpn_protocols = vec![alpn.as_bytes().to_vec()];
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(config)
+}

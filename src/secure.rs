@@ -280,6 +280,16 @@ pub struct Keeper {
     child: Option<Child>,
 }
 impl Keeper {
+    pub fn sas(&mut self, pid: u32, limiter: &mut crate::service::SasLimiter) -> Result<()> {
+        self.tick();
+        ensure!(
+            self.child.as_ref().is_some_and(Child::alive),
+            "SAS secure helper lease is unavailable"
+        );
+        limiter.admit(&self.lease, pid, Instant::now())?;
+        require_system()?;
+        crate::service::send_sas()
+    }
     pub fn stop(&mut self) {
         self.child = None;
         self.lease.clear();
@@ -761,6 +771,7 @@ pub fn helper() -> Result<()> {
                         .await??;
                         // Every tick selects the current input desktop; no UI is made here.
                         let selected = desktop.select(session);
+                        let selection_failed = selected.is_err();
                         let permitted = selected.is_ok() && desktop.permitted(session);
                         if selected.is_err() {
                             held.release(0); // Guarded: only posts on live/thread Winlogon.
@@ -822,48 +833,77 @@ pub fn helper() -> Result<()> {
                                         desktop.generation(),
                                     )
                                 } else {
-                                    Err(anyhow::anyhow!("secure desktop unavailable"))
+                                    Err(anyhow::anyhow!(if selection_failed {
+                                        "input desktop selection failed before capture"
+                                    } else {
+                                        "desktop permission check failed before capture"
+                                    }))
                                 };
                                 // A desktop switch during GPU readback must not leak a stale frame.
                                 let selected = desktop.select(session);
                                 if selected.is_err() {
                                     held.release(0);
                                 }
+                                let selection_failed = selected.is_err();
                                 let changed = selected.unwrap_or(true);
                                 // Fresh WTSSessionInfoEx after the final DDA probe, at
                                 // release time; cached lock flags cannot authorize pixels.
-                                let valid_default = !desktop.is_default()
+                                let validation_failure = if !desktop.is_default()
                                     || !pixels.as_ref().is_ok_and(|p| p.is_some())
-                                    || (capture.validate_default().is_ok()
-                                        && session_lock::session_reading(session)
-                                            .is_ok_and(|r| r == Reading::ScreenLocked));
+                                {
+                                    None
+                                } else if capture.validate_default().is_err() {
+                                    Some("Default duplication validation failed")
+                                } else if !session_lock::session_reading(session)
+                                    .is_ok_and(|r| r == Reading::ScreenLocked)
+                                {
+                                    Some("Default session lock validation failed")
+                                } else {
+                                    None
+                                };
+                                let valid_default = validation_failure.is_none();
                                 if !valid_default {
                                     // A fresh unlock/error is also a failed witness: never
                                     // carry its old settle/generation into the next poll.
                                     desktop.reset();
                                 }
-                                if changed
-                                    || desktop.name() != before
-                                    || !desktop.permitted(session)
-                                    || !valid_default
-                                {
+                                let unavailable =
+                                    if selection_failed {
+                                        Some("input desktop selection failed after capture")
+                                    } else if changed {
+                                        Some("input desktop changed during capture")
+                                    } else if desktop.name() != before {
+                                        Some("input desktop name changed during capture")
+                                    } else if !desktop.permitted(session) {
+                                        Some(validation_failure.unwrap_or(
+                                            "desktop permission check failed after capture",
+                                        ))
+                                    } else {
+                                        validation_failure
+                                    };
+                                if let Some(reason) = unavailable {
+                                    let reason = validation_failure.unwrap_or(reason);
                                     let settling = desktop.settling();
                                     capture.suspend(!changed && valid_default && settling);
                                     held.events.clear();
-                                    vec![if settling {
-                                        protocol::SETTLING
+                                    if settling {
+                                        vec![protocol::SETTLING]
                                     } else {
-                                        protocol::UNAVAILABLE
-                                    }]
+                                        protocol::unavailable(reason)
+                                    }
                                 } else {
                                     match pixels {
                                         Ok(Some(p)) => p.encode(),
                                         Ok(None) => vec![protocol::EMPTY],
-                                        Err(_) => vec![if settling {
-                                            protocol::SETTLING
-                                        } else {
-                                            protocol::UNAVAILABLE
-                                        }],
+                                        Err(e) => {
+                                            if settling {
+                                                vec![protocol::SETTLING]
+                                            } else {
+                                                // Capture errors contain only static checks and
+                                                // OS/API diagnostics, never client input/pixels.
+                                                protocol::unavailable(&format!("{e:#}"))
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -894,6 +934,7 @@ pub fn helper() -> Result<()> {
 
 #[derive(Default)]
 pub struct Bridge {
+    sas: Mutex<Option<(usize, Snapshot)>>,
     queue: Mutex<protocol::InputQueue>,
     releases: Mutex<std::collections::HashSet<usize>>,
     wake: tokio::sync::Notify,
@@ -903,6 +944,10 @@ pub struct Bridge {
     refresh: std::sync::atomic::AtomicBool,
 }
 impl Bridge {
+    pub fn sas(&self, session: usize, gate: Snapshot) {
+        *self.sas.lock().unwrap() = Some((session, gate));
+        self.wake.notify_one();
+    }
     pub fn request_frame(&self) {
         self.refresh
             .store(true, std::sync::atomic::Ordering::Release);
@@ -917,7 +962,13 @@ impl Bridge {
         self.releases.lock().unwrap().insert(session);
         self.wake.notify_one();
     }
-    pub fn input(&self, session: usize, event: crate::payloads::InputEvent, gate: Snapshot) {
+    pub fn input(
+        &self,
+        session: usize,
+        event: crate::payloads::InputEvent,
+        gate: Snapshot,
+        key_mode: crate::input_policy::KeyMode,
+    ) {
         if matches!(&event, crate::payloads::InputEvent::Text { text } if text.len() > protocol::MAX_TEXT_BYTES)
         {
             return;
@@ -930,6 +981,7 @@ impl Bridge {
             }
         );
         let accepted = self.queue.lock().unwrap().push(protocol::QueuedInput {
+            key_mode,
             session,
             event,
             gate,
@@ -1002,6 +1054,28 @@ pub fn start(host: Arc<crate::session::Host>) -> std::thread::JoinHandle<()> {
             let mut force = true;
             let mut claimed = false;
             while !host.shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                let sas = host.secure.sas.lock().unwrap().take();
+                if let Some((session, arrived)) = sas {
+                    let result = async {
+                        ensure!(host.session_paired(session) && host.lock_snapshot() == arrived
+                            && arrived.reading != Reading::OffConsole, "SAS client or desktop changed");
+                        if crate::secure_policy::sas_needs_secure_on(
+                            claimed, pipe.is_some(), Instant::now(), next_renew,
+                        ) {
+                            crate::service::exchange(&crate::service::Request::SecureOn).await?;
+                            claimed = true;
+                            next_renew = Instant::now() + Duration::from_secs(5);
+                        }
+                        ensure!(host.session_paired(session) && host.lock_snapshot() == arrived,
+                            "SAS client or desktop changed during lease acquisition");
+                        crate::service::exchange(&crate::service::Request::SendSas).await?;
+                        Ok::<_, anyhow::Error>(())
+                    }.await;
+                    match result {
+                        Ok(()) => tracing::info!("Ctrl+Alt+Del requested through Sill service"),
+                        Err(e) => tracing::warn!("Ctrl+Alt+Del skipped: {e:#}"),
+                    }
+                }
                 let gate = host.lock_snapshot();
                 if epoch != gate.epoch {
                     epoch = gate.epoch;
@@ -1089,7 +1163,7 @@ pub fn start(host: Arc<crate::session::Host>) -> std::thread::JoinHandle<()> {
                                 .filter(|(g, _, _)| *g == input.gate).map(|(_, _, p)| p.rect);
                             if let Some(rect) = rect {
                                 let events = translators.entry(input.session)
-                                    .or_default().translate(&input.event, rect, key_event);
+                                    .or_insert_with(|| protocol::Translator::new(input.key_mode)).translate(&input.event, rect, key_event);
                                 if !events.is_empty() {
                                     let (dismiss, batch) = batches.entry(input.session).or_default();
                                     *dismiss |= protocol::dismisses_lock_app(&input.event);
@@ -1132,11 +1206,25 @@ pub fn start(host: Arc<crate::session::Host>) -> std::thread::JoinHandle<()> {
                                 }
                                 force = false;
                             }
-                            Some(&protocol::EMPTY) => {}
+                            Some(&protocol::EMPTY) => {
+                                ensure!(reply.len() == 1, "helper empty reply length");
+                            }
                             Some(&protocol::UNAVAILABLE) | Some(&protocol::SETTLING) => {
+                                // Validate even during a logged outage: no malformed/trailing
+                                // diagnostics may bypass the strict private protocol.
+                                let reason = if reply.first() == Some(&protocol::UNAVAILABLE) {
+                                    protocol::unavailable_reason(&reply)?
+                                } else {
+                                    ensure!(reply.len() == 1, "helper settling reply length");
+                                    None
+                                };
                                 if reply.first() == Some(&protocol::UNAVAILABLE) && !logged {
                                     logged = true;
-                                    tracing::warn!("Secure desktop duplication unavailable; streaming a black placeholder.");
+                                    if let Some(reason) = reason {
+                                        tracing::warn!("Secure desktop duplication unavailable; streaming a black placeholder. Reason: {reason}");
+                                    } else {
+                                        tracing::warn!("Secure desktop duplication unavailable; streaming a black placeholder.");
+                                    }
                                 }
                                 translators.clear();
                                 host.secure.latest.lock().unwrap().take();

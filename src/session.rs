@@ -1,3 +1,4 @@
+use crate::lock_policy::WindowListGate;
 use crate::{
     identity::{self, Identity},
     lock_policy::{self, Decision, Picture, Reading, Request as LockRequest, Snapshot},
@@ -975,16 +976,6 @@ impl Host {
         Ok(text)
     }
 }
-impl PartialEq for Viewport {
-    fn eq(&self, other: &Self) -> bool {
-        self.width == other.width
-            && self.height == other.height
-            && self.scale == other.scale
-            && self.fps == other.fps
-            && self.local_cursor == other.local_cursor
-    }
-}
-
 pub async fn listen(host: Arc<Host>) -> Result<()> {
     let config = tls::config(&host.identity.lock().unwrap())?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
@@ -1370,7 +1361,9 @@ async fn run_session<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + S
     .await??;
     ensure!(hello.kind == kind::HELLO, "expected HELLO");
     let hello: Hello = serde_json::from_slice(&hello.payload)?;
-    tracing::info!(device=?hello.device,"session started");
+    tracing::info!(device=?hello.device, platform=?hello.platform, keys=?hello.keys, "session started");
+    #[cfg(windows)]
+    let key_mode = hello.key_mode();
     let mut catalog = host.catalog.subscribe();
     let mut events = host.events.subscribe();
     tokio::time::timeout(Duration::from_secs(4), async {
@@ -1555,7 +1548,7 @@ async fn run_session<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + S
                     #[cfg(windows)] crate::pointer::REMOTE_INPUT_SERIAL.fetch_add(1,Ordering::AcqRel);
                     *host.input_counts.lock().unwrap().entry(id).or_default()+=1;
                     if let Ok(event)=serde_json::from_slice::<InputEvent>(&msg.payload) {
-                    #[cfg(windows)] { let desired=host.desired.lock().unwrap(); host.input.get().unwrap().apply(id,desired.source,event,arrived,paired)?; }
+                    #[cfg(windows)] { let desired=host.desired.lock().unwrap(); host.input.get().unwrap().apply(id,desired.source,event,arrived,paired,key_mode)?; }
                     #[cfg(not(windows))] let _=event;
                 }},
                 kind::KEYFRAME_REQUEST=>{if last_key.elapsed()>=Duration::from_secs(1) {last_key=std::time::Instant::now();host.keyframe.store(true,Ordering::Release);#[cfg(windows)] host.secure.request_frame();}},
@@ -1636,7 +1629,7 @@ mod tests {
     #[test]
     fn source_and_viewport_transitions_publish_stream_null_without_encoder_help() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         host.select(StreamSource::Window { id: 42 });
         let mut events = host.events.subscribe();
         let stream = RunningStream {
@@ -1671,11 +1664,11 @@ mod tests {
     #[test]
     fn settings_persist_across_host_restart_and_capabilities_stay_truthful() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         let change:ChangeSettings=serde_json::from_value(serde_json::json!({"token":11,"maxFPS":120,"bitrate":150000000,"captureScale":2,"prioritizeSpeed":true,"sendAudio":true,"virtualDisplay":true,"directWireless":true,"virtualDesktop":true,"virtualDesktopApps":true})).unwrap();
         host.apply_settings(&change);
         host.persist_settings().unwrap();
-        let reloaded = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let reloaded = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         let settings = reloaded.desired.lock().unwrap().settings.clone();
         assert_eq!(settings.max_fps, 120);
         assert_eq!(settings.bitrate, 150000000);
@@ -1695,7 +1688,7 @@ mod tests {
     #[test]
     fn virtual_setting_restarts_shared_source_and_reports_actual_placement() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         host.select(StreamSource::Window { id: 42 });
         let first = host.desired.lock().unwrap().generation;
         let stream = RunningStream {
@@ -1752,7 +1745,7 @@ mod tests {
     #[test]
     fn ordinary_viewports_keep_the_existing_source_generation() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         host.select(StreamSource::Window { id: 42 });
         let generation = host.desired.lock().unwrap().generation;
         host.set_viewport(Viewport {
@@ -1766,7 +1759,7 @@ mod tests {
     #[test]
     fn static_window_polls_deferred_recovery_without_new_video() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         let sink = Arc::new(VideoSink::default());
         host.sinks.lock().unwrap().insert(1, sink.clone());
         let now = Instant::now();
@@ -1796,7 +1789,7 @@ mod tests {
     #[test]
     fn settings_bitrate_and_last_session_reset_congestion_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         let now = Instant::now();
         host.bitrate.lock().unwrap().congested(15_000_000, now);
         let unrelated: ChangeSettings = serde_json::from_str(r#"{"token":1,"maxFPS":30}"#).unwrap();
@@ -1864,7 +1857,7 @@ mod tests {
     #[test]
     fn protected_frames_backpressure_encoder_instead_of_closing_session() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         host.select(StreamSource::Desktop {});
         let sink = Arc::new(VideoSink::default());
         host.sinks.lock().unwrap().insert(1, sink.clone());
@@ -1879,7 +1872,7 @@ mod tests {
     #[test]
     fn congestion_reduces_bitrate_once_and_waiting_frames_do_not_retrigger() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         host.select(StreamSource::Desktop {});
         host.keyframe.store(false, Ordering::Release);
         host.sinks
@@ -1917,7 +1910,7 @@ mod tests {
     #[tokio::test]
     async fn stalled_writer_keeps_control_capacity_and_recovers() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         host.select(StreamSource::Desktop {});
         let sink = Arc::new(VideoSink::default());
         let (control, controls) = tokio::sync::mpsc::channel(64);
@@ -1980,8 +1973,8 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let host_dir = tempfile::tempdir().unwrap();
         let device_dir = tempfile::tempdir().unwrap();
-        let mut identity = Identity::load(host_dir.path()).unwrap();
-        let device = Identity::load(device_dir.path()).unwrap();
+        let mut identity = identity::load(host_dir.path()).unwrap();
+        let device = identity::load(device_dir.path()).unwrap();
         identity
             .add_device(&device.fingerprint, "Tablet".into(), None)
             .unwrap();
@@ -2031,6 +2024,13 @@ mod tests {
         );
         let settings = Message::read(&mut client, 4 << 20).await.unwrap();
         assert_eq!(settings.kind, kind::HOST_SETTINGS);
+        assert_eq!(
+            serde_json::from_slice::<HostSettings>(&settings.payload)
+                .unwrap()
+                .os
+                .as_deref(),
+            Some("windows")
+        );
         assert_eq!(
             serde_json::from_slice::<HostSettings>(&settings.payload)
                 .unwrap()
@@ -2120,7 +2120,7 @@ mod regression_tests {
     use super::*;
     fn host() -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "host".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "host".into());
         (dir, host)
     }
     #[test]
@@ -2208,7 +2208,7 @@ mod audio_tests {
     use crate::{audio, audio_encoder::EldEncoder};
     fn fixture() -> (tempfile::TempDir, Arc<Host>, Arc<audio::Sink>) {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "host".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "host".into());
         let sink = Arc::new(audio::Sink::default());
         host.audio_sinks.lock().unwrap().insert(1, sink.clone());
         (dir, host, sink)
@@ -2376,7 +2376,7 @@ mod audio_tests {
             serde_json::to_vec(&legacy).unwrap(),
         )
         .unwrap();
-        let reloaded = Host::new(Identity::load(dir.path()).unwrap(), "host".into());
+        let reloaded = Host::new(identity::load(dir.path()).unwrap(), "host".into());
         assert!(!reloaded.desired.lock().unwrap().settings.send_audio);
         host.set_audio_note(Some("Device unavailable".into()));
         let state: HostSettings =
@@ -2388,7 +2388,7 @@ mod audio_tests {
             serde_json::from_slice(&host.settings_message(Some(2)).unwrap().payload).unwrap();
         assert_eq!(state.audio_note.as_deref(), Some("Device unavailable"));
         assert_eq!(state.answering, Some(2));
-        let reloaded = Host::new(Identity::load(dir.path()).unwrap(), "host".into());
+        let reloaded = Host::new(identity::load(dir.path()).unwrap(), "host".into());
         assert!(reloaded.desired.lock().unwrap().settings.send_audio);
     }
     #[tokio::test]
@@ -2613,7 +2613,7 @@ mod stage4b_tests {
     use super::*;
     fn host() -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host::new(Identity::load(dir.path()).unwrap(), "my-pc".into());
+        let host = Host::new(identity::load(dir.path()).unwrap(), "my-pc".into());
         (dir, host)
     }
     fn window(id: u32) -> WindowInfo {

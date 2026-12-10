@@ -1,6 +1,7 @@
+mod viewer_cli;
 use anyhow::{Context, Result, ensure};
 use sill_windows::{
-    identity::{self, Identity},
+    identity,
     session::{self, Host},
 };
 use std::{
@@ -62,6 +63,12 @@ fn computer_name() -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "view" | "viewer"))
+    {
+        return viewer_cli::run(args).await;
+    }
     if args.first().is_some_and(|a| a == "--selftest-protocol") {
         selftest()?;
         println!("Protocol self-test passed");
@@ -69,7 +76,7 @@ async fn main() -> Result<()> {
     }
     if args.first().is_some_and(|a| a == "--help" || a == "-h") {
         println!(
-            "sill-windows [run [--pair] [--no-tray] | pair | devices | revoke <name-or-fingerprint-prefix> | install [--from-msi] | uninstall [--purge] | --selftest-protocol]"
+            "sill-windows [run [--pair] [--no-tray] | pair | devices | revoke <name-or-fingerprint-prefix> | install [--from-msi] | uninstall [--purge] | view [--host addr|name|id] [--source ...] [--fullscreen] [--stats-file path] [--dev-self] | viewer test|drive|list|pair ... | --selftest-protocol]"
         );
         return Ok(());
     }
@@ -106,7 +113,7 @@ async fn main() -> Result<()> {
     }
     let directory = identity::default_directory()?;
     logging(&directory)?;
-    let mut id = Identity::load(&directory)?;
+    let mut id = identity::load(&directory)?;
     let command = args
         .first()
         .filter(|a| !a.starts_with("--"))

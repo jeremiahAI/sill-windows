@@ -181,17 +181,7 @@ impl Reader {
         Some(next)
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Picture {
-    Source,
-    Secure,
-    Placeholder,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VideoTag {
-    pub picture: Picture,
-    pub epoch: u64,
-}
+pub use sill_core::wire::{Picture, VideoTag};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub reading: Reading,
@@ -665,5 +655,24 @@ mod lock_regression_tests {
         assert_eq!(capture_retry(t, t, normal), normal);
         let short = std::time::Duration::from_millis(25);
         assert_eq!(capture_retry(t, until, short), short);
+    }
+}
+
+pub trait WindowListGate {
+    fn gated(self, r: Reading) -> Self;
+}
+impl WindowListGate for crate::payloads::WindowList {
+    fn gated(mut self, r: crate::lock_policy::Reading) -> Self {
+        if r.locked() {
+            self.windows.clear();
+            self.active = StreamSource::Desktop {};
+            self.clipboard = None;
+            self.desktop_displays = None;
+            self.desktop_display = None;
+            self.desktop_display_names = None;
+            self.locked = Some(true);
+            self.off_console = (r == crate::lock_policy::Reading::OffConsole).then_some(true);
+        }
+        self
     }
 }

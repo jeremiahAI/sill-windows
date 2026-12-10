@@ -1,4 +1,4 @@
-pub mod annexb;
+pub use sill_core::{annexb, pairing, payloads, tls, wire};
 pub mod audio;
 #[cfg(windows)]
 pub mod audio_capture;
@@ -14,16 +14,12 @@ pub mod identity;
 pub mod input;
 pub mod input_policy;
 pub mod media_clock;
-pub mod pairing;
-pub mod payloads;
 pub mod session;
 #[cfg(windows)]
 pub mod sizer;
 pub mod stage2;
-pub mod tls;
 pub mod video_policy;
 pub mod window_policy;
-pub mod wire;
 
 pub fn host_addresses() -> Vec<String> {
     let lines = if_addrs::get_if_addrs()

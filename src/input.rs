@@ -1,7 +1,7 @@
 use crate::{
     input_policy::{
-        PlacementIntent, allowed_without_source, disposable_motion, held_modifier, hid,
-        is_modifier, scroll_delta, should_focus,
+        KeyMode, PlacementIntent, allowed_without_source, disposable_motion, held_modifier,
+        hid_for_mode, is_modifier, modifier_keys, scroll_delta, should_focus,
     },
     payloads::{InputEvent, PointerAction, ScrollPhase, StreamSource, Viewport},
     sizer,
@@ -15,6 +15,7 @@ use windows::Win32::{
 };
 #[derive(Default)]
 pub struct Injector {
+    key_mode: KeyMode,
     keys: BTreeMap<u16, u16>,
     pending_release: BTreeSet<u16>,
     left: bool,
@@ -49,6 +50,8 @@ fn check_gate(inputs: &[INPUT]) -> Result<()> {
     Ok(())
 }
 fn send_batch(inputs: &[INPUT]) -> Result<()> {
+    #[cfg(test)]
+    tests::SUBMITTED_INPUTS.with(|count| count.set(count.get() + inputs.len()));
     let mut progress = crate::input_policy::SubmissionProgress::default();
     crate::input_policy::submit_in_order(inputs, |remaining| {
         let chunk = &remaining[..remaining.len().min(512)];
@@ -211,6 +214,15 @@ impl Injector {
         }
     }
     pub fn apply(&mut self, source: StreamSource, event: &InputEvent) -> Result<()> {
+        if let InputEvent::Key {
+            hid_usage,
+            down: false,
+            ..
+        } = event
+            && !self.keys.contains_key(hid_usage)
+        {
+            return Ok(());
+        }
         if matches!(source, StreamSource::None {}) {
             if !allowed_without_source(event) {
                 return Ok(());
@@ -331,13 +343,13 @@ impl Injector {
                 modifiers,
             } => {
                 tracing::debug!(down, "key event");
-                let Some(vk) = hid(*hid_usage) else {
+                let Some(vk) = hid_for_mode(*hid_usage, self.key_mode) else {
                     return Ok(());
                 };
                 let mut temporary = vec![];
                 let result = (|| -> Result<()> {
                     if *down && !is_modifier(vk) {
-                        for (bit, m) in [(17, 0xa0), (18, 0xa2), (19, 0xa4), (20, 0xa2)] {
+                        for (bit, m) in modifier_keys(self.key_mode) {
                             if modifiers & (1 << bit) != 0
                                 && !held_modifier(&self.keys, m)
                                 && !temporary.contains(&m)
@@ -404,6 +416,55 @@ impl Drop for Injector {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    thread_local! {
+        pub(super) static SUBMITTED_INPUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    #[test]
+    fn stray_key_ups_do_not_submit_native_input() {
+        let mut injector = Injector::default();
+        let before = SUBMITTED_INPUTS.with(|count| count.get());
+        for source in [
+            StreamSource::None {},
+            StreamSource::Desktop {},
+            StreamSource::Window { id: 0 },
+        ] {
+            for hid_usage in [0xe0, 0xe2, 0x4c] {
+                injector
+                    .apply(
+                        source,
+                        &InputEvent::Key {
+                            hid_usage,
+                            down: false,
+                            modifiers: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(injector.keys.is_empty());
+        assert_eq!(SUBMITTED_INPUTS.with(|count| count.get()), before);
+    }
+}
+
+fn reset_epoch<C>(
+    previous: &mut u64,
+    current: u64,
+    injectors: &mut BTreeMap<usize, (Injector, C)>,
+    cad: &mut BTreeMap<usize, (crate::input_policy::CadChord, C)>,
+) {
+    crate::input_policy::reset_input_epoch(previous, current, || {
+        for (injector, _) in injectors.values_mut() {
+            injector.release_all();
+        }
+        for (chord, _) in cad.values_mut() {
+            chord.reset_modifiers();
+        }
+    });
+}
+
 enum Command {
     VirtualFailed {
         generation: u64,
@@ -416,6 +477,7 @@ enum Command {
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
         arrived: crate::lock_policy::Snapshot,
         paired: bool,
+        key_mode: KeyMode,
     },
     Fit {
         source: StreamSource,
@@ -489,20 +551,18 @@ impl InputThread {
                     let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
                 }
                 let mut injectors = BTreeMap::<usize, (Injector, Arc<AtomicBool>)>::new();
+                let mut cad =
+                    BTreeMap::<usize, (crate::input_policy::CadChord, Arc<AtomicBool>)>::new();
                 let mut sizer = sizer::Sizer::default();
                 let mut lock_epoch = host.lock_snapshot().epoch;
                 loop {
                     let gate = host.lock_snapshot();
-                    if gate.epoch != lock_epoch {
-                        lock_epoch = gate.epoch;
-                        for (injector, _) in injectors.values_mut() {
-                            injector.release_all();
-                        }
-                    }
+                    reset_epoch(&mut lock_epoch, gate.epoch, &mut injectors, &mut cad);
                     // Drop cancelled injectors even when no more commands arrive. The session
                     // admission map and data queue are both bounded independently.
                     stage.poll(&mut sizer);
                     injectors.retain(|_, (_, cancelled)| !cancelled.load(Ordering::Acquire));
+                    cad.retain(|_, (_, cancelled)| !cancelled.load(Ordering::Acquire));
                     let input = match receiver.recv_timeout(std::time::Duration::from_millis(25)) {
                         Ok(Some(input)) => input,
                         Ok(None) => break,
@@ -519,17 +579,44 @@ impl InputThread {
                             cancelled,
                             arrived,
                             paired,
+                            key_mode,
                         } => {
                             let gate = host.lock_snapshot();
-                            if arrived.epoch != gate.epoch {
+                            reset_epoch(&mut lock_epoch, gate.epoch, &mut injectors, &mut cad);
+                            if cancelled.load(Ordering::Acquire) {
                                 continue;
+                            }
+                            let (chord, _) = cad.entry(session).or_insert_with(|| {
+                                (crate::input_policy::CadChord::default(), cancelled.clone())
+                            });
+                            if arrived.epoch != gate.epoch {
+                                if matches!(event, InputEvent::Key { down: false, .. }) {
+                                    chord.filter(&event, false);
+                                }
+                                continue;
+                            }
+                            let authorized = paired
+                                && host.session_paired(session)
+                                && gate.reading != crate::lock_policy::Reading::OffConsole;
+                            match chord.filter(&event, authorized) {
+                                crate::input_policy::CadAction::Request => {
+                                    if !gate.reading.protected()
+                                        && let Some((injector, _)) = injectors.get_mut(&session)
+                                    {
+                                        injector.release_all();
+                                    }
+                                    host.secure.sas(session, gate);
+                                    continue;
+                                }
+                                crate::input_policy::CadAction::Swallow => continue,
+                                crate::input_policy::CadAction::Pass => {}
                             }
                             if gate.reading.protected() {
                                 if paired
                                     && host.session_paired(session)
                                     && crate::lock_policy::allowed(gate.reading).secure_picture
                                 {
-                                    host.secure.input(session, event, gate);
+                                    host.secure.input(session, event, gate, key_mode);
                                 }
                                 continue;
                             }
@@ -538,9 +625,11 @@ impl InputThread {
                             {
                                 continue;
                             }
-                            let (injector, _) = injectors
-                                .entry(session)
-                                .or_insert_with(|| (Injector::default(), cancelled));
+                            let (injector, _) = injectors.entry(session).or_insert_with(|| {
+                                let mut injector = Injector::default();
+                                injector.key_mode = key_mode;
+                                (injector, cancelled)
+                            });
                             GATE.with(|s| *s.borrow_mut() = Some((Arc::downgrade(&host), gate)));
                             if let Err(e) = injector.apply(source, &event) {
                                 if disposable_motion(&event) {
@@ -623,6 +712,7 @@ impl InputThread {
         event: InputEvent,
         arrived: crate::lock_policy::Snapshot,
         paired: bool,
+        key_mode: KeyMode,
     ) -> Result<()> {
         let cancelled = {
             let mut sessions = self.sessions.lock().unwrap();
@@ -646,6 +736,7 @@ impl InputThread {
                 cancelled,
                 arrived,
                 paired,
+                key_mode,
             },
             coalesce,
             bytes,

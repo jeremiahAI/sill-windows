@@ -1,0 +1,13 @@
+{
+  "binary": {
+    "height": 2.0,
+    "hotX": 0.0,
+    "hotY": 0.0,
+    "png": "89504e470d0a1a0a0000000d494844520000000200000002080600000072b60d240000001149444154789c63f80f040c500062ff07004cc508f8507256140000000049454e44ae426082",
+    "width": 2.0
+  },
+  "keyframe": false,
+  "kind": 14,
+  "note": "A valid 2x2 RGBA PNG, hotspot at the upper left.",
+  "timestamp": 1765300000.5
+}

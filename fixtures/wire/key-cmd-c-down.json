@@ -1,0 +1,13 @@
+{
+  "keyframe": false,
+  "kind": 8,
+  "note": "Android key shape with USB HID usages and CGEventFlags bits.",
+  "payload": {
+    "key": {
+      "down": true,
+      "hidUsage": 6,
+      "modifiers": 1048576
+    }
+  },
+  "timestamp": 1765300000.5
+}
