@@ -1,9 +1,100 @@
+pub use crate::payloads::KeyMode;
 use crate::payloads::{InputEvent, PointerAction, StreamSource};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CadAction {
+    Pass,
+    Swallow,
+    Request,
+}
+/// Track physical usages before either key-mode translation. In particular GUI/Command
+/// is never Control, even when normal Alias-mode injection maps it to Control.
+#[derive(Default)]
+pub struct CadChord {
+    held: std::collections::BTreeSet<u16>,
+    delete: DeleteState,
+}
+#[derive(Default)]
+enum DeleteState {
+    #[default]
+    Up,
+    Passed,
+    Swallowed,
+}
+impl CadChord {
+    pub fn filter(&mut self, event: &InputEvent, paired: bool) -> CadAction {
+        let InputEvent::Key {
+            hid_usage,
+            down,
+            modifiers,
+        } = event
+        else {
+            if matches!(event, InputEvent::Text { .. }) {
+                self.held.clear();
+            }
+            return CadAction::Pass;
+        };
+        if matches!(hid_usage, 0xe0 | 0xe4 | 0xe2 | 0xe6) {
+            if *down {
+                self.held.insert(*hid_usage);
+            } else {
+                self.held.remove(hid_usage);
+            }
+        }
+        if *hid_usage != 0x4c {
+            return CadAction::Pass;
+        }
+        match self.delete {
+            DeleteState::Passed => {
+                if !down {
+                    self.delete = DeleteState::Up;
+                }
+                return CadAction::Pass;
+            }
+            DeleteState::Swallowed => {
+                if !down {
+                    self.delete = DeleteState::Up;
+                }
+                return CadAction::Swallow;
+            }
+            DeleteState::Up => {}
+        }
+        let control =
+            modifiers & (1 << 18) != 0 || self.held.iter().any(|u| matches!(u, 0xe0 | 0xe4));
+        let alt = modifiers & (1 << 19) != 0 || self.held.iter().any(|u| matches!(u, 0xe2 | 0xe6));
+        if paired && *down && control && alt {
+            self.delete = DeleteState::Swallowed;
+            CadAction::Request
+        } else {
+            if *down {
+                self.delete = DeleteState::Passed;
+            }
+            CadAction::Pass
+        }
+    }
+    /// Desktop changes release injected modifiers, but the consumed Delete still
+    /// owns its eventual key-up on the new desktop.
+    pub fn reset_modifiers(&mut self) {
+        self.held.clear();
+        if matches!(self.delete, DeleteState::Passed) {
+            self.delete = DeleteState::Up;
+        }
+    }
+}
+
+/// Check both before waiting and after receiving an event, before filtering it.
+/// Advancing once keeps the next loop from releasing a new epoch's first key.
+pub fn reset_input_epoch(previous: &mut u64, current: u64, reset: impl FnOnce()) {
+    if *previous != current {
+        *previous = current;
+        reset();
+    }
+}
 
 /// Only identical adjacent classes may replace one another. None is an ordering barrier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,9 +331,10 @@ pub fn should_focus(event: &InputEvent) -> bool {
     )
 }
 pub fn is_modifier(v: u16) -> bool {
-    (0xa0..=0xa5).contains(&(v & 0xff))
+    (0xa0..=0xa5).contains(&(v & 0xff)) || matches!(v & 0xff, 0x5b | 0x5c)
 }
 pub fn held_modifier(keys: &BTreeMap<u16, u16>, left: u16) -> bool {
+    let left = left & 0xff;
     keys.values()
         .any(|v| v & 0xff == left || v & 0xff == left + 1)
 }
@@ -259,7 +351,26 @@ pub fn scroll_delta(remainder: &mut f64, delta: f64, pixels: i32) -> i32 {
     *remainder = value - whole as f64;
     whole
 }
+// Virtual keys use bit 8 as our local extended-key flag, stripped before SendInput.
+pub fn modifier_keys(mode: KeyMode) -> [(u32, u16); 4] {
+    [
+        (17, 0xa0),
+        (18, 0xa2),
+        (19, 0xa4),
+        (20, if mode == KeyMode::Exact { 0x15b } else { 0xa2 }),
+    ]
+}
 pub fn hid(usage: u16) -> Option<u16> {
+    hid_for_mode(usage, KeyMode::Alias)
+}
+pub fn hid_for_mode(usage: u16, mode: KeyMode) -> Option<u16> {
+    if mode == KeyMode::Exact {
+        match usage {
+            0xe3 => return Some(0x15b),
+            0xe7 => return Some(0x15c),
+            _ => {}
+        }
+    }
     let vk = match usage {
         0x04..=0x1d => 0x41 + usage - 4,
         0x1e..=0x26 => 0x31 + usage - 0x1e,
@@ -342,6 +453,184 @@ impl PlacementIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn key_event(hid_usage: u16, down: bool, modifiers: u64) -> InputEvent {
+        InputEvent::Key {
+            hid_usage,
+            down,
+            modifiers,
+        }
+    }
+    #[test]
+    fn epoch_change_during_receive_resets_before_filtering_and_only_once() {
+        let mut epoch = 10;
+        let mut chord = CadChord::default();
+        for usage in [0xe0, 0xe2] {
+            chord.filter(&key_event(usage, true, 0), true);
+        }
+        reset_input_epoch(&mut epoch, 10, || panic!("unchanged loop-top epoch"));
+        // The receive woke on the first event in epoch 11. Release injected
+        // keys and reset chord state before that event can observe old Ctrl/Alt.
+        let mut injected = vec![0xe0, 0xe2];
+        reset_input_epoch(&mut epoch, 11, || {
+            injected.clear();
+            chord.reset_modifiers();
+        });
+        assert!(injected.is_empty());
+        assert_eq!(epoch, 11);
+        assert_eq!(
+            chord.filter(&key_event(0x4c, true, 0), true),
+            CadAction::Pass
+        );
+        chord.filter(&key_event(0x4c, false, 0), true);
+        chord.filter(&key_event(0xe0, true, 0), true);
+        // The next loop must preserve the new epoch's first modifier.
+        reset_input_epoch(&mut epoch, 11, || panic!("already reset on receive"));
+        chord.filter(&key_event(0xe2, true, 0), true);
+        assert_eq!(
+            chord.filter(&key_event(0x4c, true, 0), true),
+            CadAction::Request
+        );
+    }
+    #[test]
+    fn passed_delete_repeats_and_up_stay_passed_when_ctrl_alt_arrive() {
+        let mut chord = CadChord::default();
+        assert_eq!(
+            chord.filter(&key_event(0x4c, true, 0), true),
+            CadAction::Pass
+        );
+        for usage in [0xe0, 0xe2] {
+            chord.filter(&key_event(usage, true, 0), true);
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                chord.filter(&key_event(0x4c, true, (1 << 18) | (1 << 19)), true),
+                CadAction::Pass
+            );
+        }
+        assert_eq!(
+            chord.filter(&key_event(0x4c, false, 0), true),
+            CadAction::Pass
+        );
+        assert_eq!(
+            chord.filter(&key_event(0x4c, true, 0), true),
+            CadAction::Request
+        );
+    }
+    #[test]
+    fn epoch_reset_forgets_passed_delete_but_preserves_swallowed_delete() {
+        let flags = (1 << 18) | (1 << 19);
+        let mut chord = CadChord::default();
+        chord.filter(&key_event(0x4c, true, 0), true);
+        chord.reset_modifiers();
+        assert_eq!(
+            chord.filter(&key_event(0x4c, true, flags), true),
+            CadAction::Request
+        );
+        chord.reset_modifiers();
+        assert_eq!(
+            chord.filter(&key_event(0x4c, false, 0), true),
+            CadAction::Swallow
+        );
+    }
+    #[test]
+    fn cad_flags_held_usages_and_both_in_either_mode() {
+        for _mode in [KeyMode::Alias, KeyMode::Exact] {
+            for (control, alt) in [(0xe0, 0xe2), (0xe4, 0xe6)] {
+                for (held, flags) in [(false, true), (true, false), (true, true)] {
+                    let mut chord = CadChord::default();
+                    if held {
+                        for usage in [control, alt] {
+                            assert_eq!(
+                                chord.filter(&key_event(usage, true, 0), true),
+                                CadAction::Pass
+                            );
+                        }
+                    }
+                    let flags = if flags { (1 << 18) | (1 << 19) } else { 0 };
+                    assert_eq!(
+                        chord.filter(&key_event(0x4c, true, flags), true),
+                        CadAction::Request
+                    );
+                    assert_eq!(
+                        chord.filter(&key_event(0x4c, true, flags), true),
+                        CadAction::Swallow
+                    );
+                    chord.reset_modifiers(); // The OS switched to Winlogon after SAS.
+                    assert_eq!(
+                        chord.filter(&key_event(0x4c, false, 0), false),
+                        CadAction::Swallow
+                    );
+                    assert_eq!(
+                        chord.filter(&key_event(0x4c, true, 0), true),
+                        CadAction::Pass
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn cad_never_uses_command_aliases_or_unpaired_clients() {
+        for mode in [KeyMode::Alias, KeyMode::Exact] {
+            for command in [0xe3, 0xe7] {
+                let mut chord = CadChord::default();
+                // Normal translation aliases GUI to Ctrl only in Alias mode.
+                assert_eq!(
+                    hid_for_mode(command, mode).unwrap() & 0xff,
+                    if mode == KeyMode::Alias {
+                        if command == 0xe3 { 0xa2 } else { 0xa3 }
+                    } else if command == 0xe3 {
+                        0x5b
+                    } else {
+                        0x5c
+                    }
+                );
+                for usage in [command, 0xe2] {
+                    chord.filter(&key_event(usage, true, 0), true);
+                }
+                for flags in [0, (1 << 20) | (1 << 19)] {
+                    assert_eq!(
+                        chord.filter(&key_event(0x4c, true, flags), true),
+                        CadAction::Pass
+                    );
+                    assert_eq!(
+                        chord.filter(&key_event(0x4c, false, flags), true),
+                        CadAction::Pass
+                    );
+                }
+            }
+            let mut chord = CadChord::default();
+            for usage in [0xe0, 0xe2] {
+                chord.filter(&key_event(usage, true, 0), false);
+            }
+            assert_eq!(
+                chord.filter(&key_event(0x4c, true, (1 << 18) | (1 << 19)), false),
+                CadAction::Pass
+            );
+        }
+    }
+    #[test]
+    fn cad_requires_delete_down_and_both_real_modifiers() {
+        for (usage, down, flags) in [
+            (0x4c, false, (1 << 18) | (1 << 19)),
+            (0x2a, true, (1 << 18) | (1 << 19)),
+            (0x4c, true, 1 << 18),
+            (0x4c, true, 1 << 19),
+        ] {
+            assert_eq!(
+                CadChord::default().filter(&key_event(usage, down, flags), true),
+                CadAction::Pass
+            );
+        }
+        let mut chord = CadChord::default();
+        for usage in [0xe0, 0xe2] {
+            chord.filter(&key_event(usage, true, 0), true);
+            chord.filter(&key_event(usage, false, 0), true);
+        }
+        assert_eq!(
+            chord.filter(&key_event(0x4c, true, 0), true),
+            CadAction::Pass
+        );
+    }
     fn pointer(action: PointerAction) -> InputEvent {
         InputEvent::Pointer {
             action,
@@ -675,5 +964,42 @@ mod tests {
         assert_eq!(scroll_delta(&mut r, 0.001, 100), 0);
         assert_eq!(scroll_delta(&mut r, 0.001, 100), 0);
         assert_eq!(scroll_delta(&mut r, 0.002, 100), 1);
+    }
+}
+
+#[cfg(test)]
+mod key_mode_tests {
+    use super::*;
+    #[test]
+    fn hello_exact_is_the_only_opt_in() {
+        for (keys, mode) in [
+            (None, KeyMode::Alias),
+            (Some("alias"), KeyMode::Alias),
+            (Some("EXACT"), KeyMode::Alias),
+            (Some("future"), KeyMode::Alias),
+            (Some("exact"), KeyMode::Exact),
+        ] {
+            let hello = crate::payloads::Hello {
+                keys: keys.map(str::to_owned),
+                ..Default::default()
+            };
+            assert_eq!(hello.key_mode(), mode);
+        }
+    }
+    #[test]
+    fn gui_usages_and_modifier_flags_share_the_negotiated_mode() {
+        for (mode, left, right, command) in [
+            (KeyMode::Alias, 0xa2, 0x1a3, 0xa2),
+            (KeyMode::Exact, 0x15b, 0x15c, 0x15b),
+        ] {
+            assert_eq!(hid_for_mode(0xe3, mode), Some(left));
+            assert_eq!(hid_for_mode(0xe7, mode), Some(right));
+            assert_eq!(modifier_keys(mode)[3], (20, command));
+            assert!(is_modifier(left) && is_modifier(right));
+            assert!(held_modifier(&BTreeMap::from([(0xe7, right)]), command));
+            for usage in [0x06, 0xe0, 0xe1, 0xe2, 0xe4, 0xe5, 0xe6] {
+                assert_eq!(hid_for_mode(usage, mode), hid(usage));
+            }
+        }
     }
 }

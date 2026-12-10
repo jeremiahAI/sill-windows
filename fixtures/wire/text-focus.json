@@ -1,0 +1,10 @@
+{
+  "keyframe": false,
+  "kind": 64,
+  "note": "An ordinary focused editable field.",
+  "payload": {
+    "editable": true,
+    "secure": false
+  },
+  "timestamp": 1765300000.5
+}

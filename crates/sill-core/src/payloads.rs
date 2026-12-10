@@ -50,15 +50,26 @@ pub struct WindowList {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub off_console_view: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_focus: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<String>,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Viewport {
     pub width: f64,
@@ -204,6 +215,8 @@ impl Settings {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
     pub settings: Settings,
     pub persistent: bool,
     pub virtual_display_available: bool,
@@ -249,6 +262,7 @@ impl HostSettings {
             away_running: false,
         };
         Self {
+            os: Some("windows".into()),
             settings,
             persistent: true,
             virtual_display_available: false,
@@ -316,22 +330,6 @@ pub struct ClientStats {
     pub rtt_max_ms: Option<i32>,
     pub audio_behind_ms: Option<i32>,
     pub audio_late: Option<i32>,
-}
-
-impl WindowList {
-    pub fn gated(mut self, r: crate::lock_policy::Reading) -> Self {
-        if r.locked() {
-            self.windows.clear();
-            self.active = StreamSource::Desktop {};
-            self.clipboard = None;
-            self.desktop_displays = None;
-            self.desktop_display = None;
-            self.desktop_display_names = None;
-            self.locked = Some(true);
-            self.off_console = (r == crate::lock_policy::Reading::OffConsole).then_some(true);
-        }
-        self
-    }
 }
 
 #[cfg(test)]
@@ -406,5 +404,73 @@ mod tests {
         v.scale = None;
         v.width = f64::NAN;
         assert!(!v.valid());
+    }
+}
+
+/// Only an explicit, case-sensitive opt-in changes legacy Command aliases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyMode {
+    #[default]
+    Alias,
+    Exact,
+}
+impl Hello {
+    pub fn key_mode(&self) -> KeyMode {
+        if self.keys.as_deref() == Some("exact") {
+            KeyMode::Exact
+        } else {
+            KeyMode::Alias
+        }
+    }
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TextFocus {
+    pub editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secure: Option<bool>,
+}
+
+/// Kind 14: four big-endian f32 values followed by the RGBA PNG.
+#[derive(Debug)]
+pub struct CursorShape {
+    pub hot_x: f32,
+    pub hot_y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub png: Vec<u8>,
+}
+impl CursorShape {
+    pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(
+            [self.hot_x, self.hot_y, self.width, self.height]
+                .iter()
+                .all(|v| v.is_finite())
+                && self.width > 0.
+                && self.height > 0.,
+            "invalid cursor dimensions"
+        );
+        anyhow::ensure!(
+            !self.png.is_empty() && self.png.len() <= (1 << 20) - 16,
+            "cursor PNG size"
+        );
+        let mut bytes = Vec::with_capacity(16 + self.png.len());
+        for v in [self.hot_x, self.hot_y, self.width, self.height] {
+            bytes.extend(v.to_be_bytes());
+        }
+        bytes.extend_from_slice(&self.png);
+        Ok(bytes)
+    }
+    pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
+        anyhow::ensure!(bytes.len() > 16, "truncated cursor");
+        let f = |i| f32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+        let shape = Self {
+            hot_x: f(0),
+            hot_y: f(4),
+            width: f(8),
+            height: f(12),
+            png: bytes[16..].to_vec(),
+        };
+        shape.encode()?;
+        Ok(shape)
     }
 }

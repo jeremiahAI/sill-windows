@@ -1,0 +1,30 @@
+[package]
+name = "sill-viewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+
+[dependencies]
+sill-core = { path = "../sill-core" }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+p256 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+socket2 = { workspace = true }
+mdns-sd = { workspace = true }
+if-addrs = { workspace = true }
+image = { workspace = true }
+tempfile = { workspace = true }
+
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

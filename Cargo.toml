@@ -1,13 +1,8 @@
-[package]
-name = "sill-windows"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.89"
-license = "Apache-2.0"
-repository = "https://github.com/jeremiahAI/sill-windows"
-build = "build.rs"
+[workspace]
+members = ["crates/sill-core", "crates/sill-viewer"]
+resolver = "3"
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "=1.0.100"
 base64 = "=0.22.1"
 hmac = "=0.12.1"
@@ -27,11 +22,11 @@ tracing-subscriber = { version = "=0.3.20", features = ["env-filter"] }
 x509-parser = "=0.18.0"
 unicode-general-category = "=1.1.0"
 socket2 = "=0.6.1"
-mdns-sd = "0.22.1"
+mdns-sd = "=0.22.1"
 if-addrs = "=0.15.0"
-fdk-aac-sys = "0.5.0"
+fdk-aac-sys = "=0.5.0"
+tempfile = "=3.23.0"
 
-[target.'cfg(windows)'.dependencies]
 windows-core = "=0.62.2"
 image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "bmp"] }
 windows = { version = "=0.62.2", features = [
@@ -44,12 +39,52 @@ windows = { version = "=0.62.2", features = [
  "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant",
  "Win32_System_Threading", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_SystemInformation",
  "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
- "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+ "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Accessibility", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_Storage_Xps"
 ] }
-
-[build-dependencies]
 embed-resource = "=3.0.6"
 
+[package]
+name = "sill-windows"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/jeremiahAI/sill-windows"
+build = "build.rs"
+
+[dependencies]
+sill-core = { path = "crates/sill-core" }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+hmac = { workspace = true }
+p256 = { workspace = true }
+pbkdf2 = { workspace = true }
+rand = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+x509-parser = { workspace = true }
+unicode-general-category = { workspace = true }
+socket2 = { workspace = true }
+mdns-sd = { workspace = true }
+if-addrs = { workspace = true }
+fdk-aac-sys = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = { workspace = true }
+image = { workspace = true }
+windows = { workspace = true }
+
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [dev-dependencies]
-tempfile = "=3.23.0"
+tempfile = { workspace = true }

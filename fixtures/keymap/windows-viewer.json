@@ -1,0 +1,4164 @@
+[
+  {
+    "name": "mac/macShortcuts/LCtrl/True",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LCtrl/False",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RCtrl/True",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RCtrl/False",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LWin/True",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LWin/False",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RWin/True",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RWin/False",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LAlt/True",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LAlt/False",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RAlt/True",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RAlt/False",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LShift/True",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/LShift/False",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RShift/True",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/RShift/False",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/genericRCtrl/True",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/genericRCtrl/False",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/genericRShift/True",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/genericRShift/False",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/genericRAlt/True",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/genericRAlt/False",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/macShortcuts/Ctrl+C",
+    "vk": 67,
+    "scan": 46,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 6,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LCtrl/True",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LCtrl/False",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RCtrl/True",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RCtrl/False",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LWin/True",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LWin/False",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RWin/True",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RWin/False",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LAlt/True",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LAlt/False",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RAlt/True",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RAlt/False",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LShift/True",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "mac/exact/LShift/False",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RShift/True",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "mac/exact/RShift/False",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/genericRCtrl/True",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "mac/exact/genericRCtrl/False",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/genericRShift/True",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "mac/exact/genericRShift/False",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/genericRAlt/True",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "mac/exact/genericRAlt/False",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "mac/exact/Ctrl+C",
+    "vk": 67,
+    "scan": 46,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "mac",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 6,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LCtrl/True",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LCtrl/False",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RCtrl/True",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RCtrl/False",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LWin/True",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LWin/False",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RWin/True",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RWin/False",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LAlt/True",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LAlt/False",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RAlt/True",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RAlt/False",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LShift/True",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/LShift/False",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RShift/True",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/RShift/False",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/genericRCtrl/True",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/genericRCtrl/False",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/genericRShift/True",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/genericRShift/False",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/genericRAlt/True",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/genericRAlt/False",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/macShortcuts/Ctrl+C",
+    "vk": 67,
+    "scan": 46,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 6,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LCtrl/True",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LCtrl/False",
+    "vk": 162,
+    "scan": 29,
+    "extended": false,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 224,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RCtrl/True",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RCtrl/False",
+    "vk": 163,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LWin/True",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LWin/False",
+    "vk": 91,
+    "scan": 91,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 227,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RWin/True",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": true,
+    "held": {
+      "win": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": true,
+        "modifiers": 1048576
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RWin/False",
+    "vk": 92,
+    "scan": 92,
+    "extended": true,
+    "down": false,
+    "held": {
+      "win": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 231,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LAlt/True",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LAlt/False",
+    "vk": 164,
+    "scan": 56,
+    "extended": false,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 226,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RAlt/True",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RAlt/False",
+    "vk": 165,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LShift/True",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "windows/exact/LShift/False",
+    "vk": 160,
+    "scan": 42,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 225,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RShift/True",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "windows/exact/RShift/False",
+    "vk": 161,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/genericRCtrl/True",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "windows/exact/genericRCtrl/False",
+    "vk": 17,
+    "scan": 29,
+    "extended": true,
+    "down": false,
+    "held": {
+      "ctrl": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 228,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/genericRShift/True",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": true,
+    "held": {
+      "shift": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": true,
+        "modifiers": 131072
+      }
+    }
+  },
+  {
+    "name": "windows/exact/genericRShift/False",
+    "vk": 16,
+    "scan": 54,
+    "extended": false,
+    "down": false,
+    "held": {
+      "shift": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 229,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/genericRAlt/True",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": true,
+    "held": {
+      "alt": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": true,
+        "modifiers": 524288
+      }
+    }
+  },
+  {
+    "name": "windows/exact/genericRAlt/False",
+    "vk": 18,
+    "scan": 56,
+    "extended": true,
+    "down": false,
+    "held": {
+      "alt": false
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 230,
+        "down": false,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "windows/exact/Ctrl+C",
+    "vk": 67,
+    "scan": 46,
+    "extended": false,
+    "down": true,
+    "held": {
+      "ctrl": true
+    },
+    "host_os": "windows",
+    "mode": "exact",
+    "expected": {
+      "key": {
+        "hidUsage": 6,
+        "down": true,
+        "modifiers": 262144
+      }
+    }
+  },
+  {
+    "name": "A",
+    "vk": 65,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 4,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "B",
+    "vk": 66,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 5,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "C",
+    "vk": 67,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 6,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "D",
+    "vk": 68,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 7,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "E",
+    "vk": 69,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 8,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F",
+    "vk": 70,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 9,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "G",
+    "vk": 71,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 10,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "H",
+    "vk": 72,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 11,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "I",
+    "vk": 73,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 12,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "J",
+    "vk": 74,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 13,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "K",
+    "vk": 75,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 14,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "L",
+    "vk": 76,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 15,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "M",
+    "vk": 77,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 16,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "N",
+    "vk": 78,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 17,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "O",
+    "vk": 79,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 18,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "P",
+    "vk": 80,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 19,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Q",
+    "vk": 81,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 20,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "R",
+    "vk": 82,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 21,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "S",
+    "vk": 83,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 22,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "T",
+    "vk": 84,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 23,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "U",
+    "vk": 85,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 24,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "V",
+    "vk": 86,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 25,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "W",
+    "vk": 87,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 26,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "X",
+    "vk": 88,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 27,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Y",
+    "vk": 89,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 28,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Z",
+    "vk": 90,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 29,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "1",
+    "vk": 49,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 30,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "2",
+    "vk": 50,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 31,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "3",
+    "vk": 51,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 32,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "4",
+    "vk": 52,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 33,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "5",
+    "vk": 53,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 34,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "6",
+    "vk": 54,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 35,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "7",
+    "vk": 55,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 36,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "8",
+    "vk": 56,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 37,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "9",
+    "vk": 57,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 38,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "0",
+    "vk": 48,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 39,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F1",
+    "vk": 112,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 58,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F2",
+    "vk": 113,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 59,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F3",
+    "vk": 114,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 60,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F4",
+    "vk": 115,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 61,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F5",
+    "vk": 116,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 62,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F6",
+    "vk": 117,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 63,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F7",
+    "vk": 118,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 64,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F8",
+    "vk": 119,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 65,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F9",
+    "vk": 120,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 66,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F10",
+    "vk": 121,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 67,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F11",
+    "vk": 122,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 68,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F12",
+    "vk": 123,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 69,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F13",
+    "vk": 124,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 104,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F14",
+    "vk": 125,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 105,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F15",
+    "vk": 126,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 106,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F16",
+    "vk": 127,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 107,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F17",
+    "vk": 128,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 108,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F18",
+    "vk": 129,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 109,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F19",
+    "vk": 130,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 110,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F20",
+    "vk": 131,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 111,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F21",
+    "vk": 132,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 112,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F22",
+    "vk": 133,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 113,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F23",
+    "vk": 134,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 114,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "F24",
+    "vk": 135,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 115,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Backspace",
+    "vk": 8,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 42,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Tab",
+    "vk": 9,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 43,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Enter",
+    "vk": 13,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 40,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Escape",
+    "vk": 27,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 41,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Space",
+    "vk": 32,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 44,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Caps",
+    "vk": 20,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 57,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Insert",
+    "vk": 45,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 73,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Home",
+    "vk": 36,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 74,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "PageUp",
+    "vk": 33,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 75,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Delete",
+    "vk": 46,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 76,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "End",
+    "vk": 35,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 77,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "PageDown",
+    "vk": 34,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 78,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Right",
+    "vk": 39,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 79,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Left",
+    "vk": 37,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 80,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Down",
+    "vk": 40,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 81,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Up",
+    "vk": 38,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 82,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad0",
+    "vk": 96,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 98,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad1",
+    "vk": 97,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 89,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad2",
+    "vk": 98,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 90,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad3",
+    "vk": 99,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 91,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad4",
+    "vk": 100,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 92,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad5",
+    "vk": 101,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 93,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad6",
+    "vk": 102,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 94,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad7",
+    "vk": 103,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 95,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad8",
+    "vk": 104,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 96,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numpad9",
+    "vk": 105,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 97,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "NumLock",
+    "vk": 144,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 83,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Divide",
+    "vk": 111,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 84,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Multiply",
+    "vk": 106,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 85,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Subtract",
+    "vk": 109,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 86,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Add",
+    "vk": 107,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 87,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "Decimal",
+    "vk": 110,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 99,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "KeypadEnter",
+    "vk": 13,
+    "scan": 0,
+    "extended": true,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 88,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/45",
+    "vk": 45,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 98,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/36",
+    "vk": 36,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 95,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/33",
+    "vk": 33,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 97,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/46",
+    "vk": 46,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 99,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/35",
+    "vk": 35,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 89,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/34",
+    "vk": 34,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 91,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/39",
+    "vk": 39,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 94,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/37",
+    "vk": 37,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 92,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/40",
+    "vk": 40,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 90,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/38",
+    "vk": 38,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 96,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "numlockOff/12",
+    "vk": 12,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 93,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/189",
+    "vk": 189,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 45,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/187",
+    "vk": 187,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 46,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/219",
+    "vk": 219,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 47,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/221",
+    "vk": 221,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 48,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/220",
+    "vk": 220,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 49,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/186",
+    "vk": 186,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 51,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/222",
+    "vk": 222,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 52,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/192",
+    "vk": 192,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 53,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/188",
+    "vk": 188,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 54,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/190",
+    "vk": 190,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 55,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/191",
+    "vk": 191,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 56,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "punct/226",
+    "vk": 226,
+    "scan": 0,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 100,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/16",
+    "vk": 65,
+    "scan": 16,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 20,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/17",
+    "vk": 65,
+    "scan": 17,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 26,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/18",
+    "vk": 65,
+    "scan": 18,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 8,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/19",
+    "vk": 65,
+    "scan": 19,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 21,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/20",
+    "vk": 65,
+    "scan": 20,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 23,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/21",
+    "vk": 65,
+    "scan": 21,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 28,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/22",
+    "vk": 65,
+    "scan": 22,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 24,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/23",
+    "vk": 65,
+    "scan": 23,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 12,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/24",
+    "vk": 65,
+    "scan": 24,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 18,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/25",
+    "vk": 65,
+    "scan": 25,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 19,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/30",
+    "vk": 65,
+    "scan": 30,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 4,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/31",
+    "vk": 65,
+    "scan": 31,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 22,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/32",
+    "vk": 65,
+    "scan": 32,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 7,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/33",
+    "vk": 65,
+    "scan": 33,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 9,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/34",
+    "vk": 65,
+    "scan": 34,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 10,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/35",
+    "vk": 65,
+    "scan": 35,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 11,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/36",
+    "vk": 65,
+    "scan": 36,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 13,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/37",
+    "vk": 65,
+    "scan": 37,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 14,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/38",
+    "vk": 65,
+    "scan": 38,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 15,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/44",
+    "vk": 65,
+    "scan": 44,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 29,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/45",
+    "vk": 65,
+    "scan": 45,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 27,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/46",
+    "vk": 65,
+    "scan": 46,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 6,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/47",
+    "vk": 65,
+    "scan": 47,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 25,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/48",
+    "vk": 65,
+    "scan": 48,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 5,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/49",
+    "vk": 65,
+    "scan": 49,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 17,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  },
+  {
+    "name": "scan/50",
+    "vk": 65,
+    "scan": 50,
+    "extended": false,
+    "down": true,
+    "held": {},
+    "host_os": "mac",
+    "mode": "macShortcuts",
+    "expected": {
+      "key": {
+        "hidUsage": 16,
+        "down": true,
+        "modifiers": 0
+      }
+    }
+  }
+]

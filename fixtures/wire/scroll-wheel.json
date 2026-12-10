@@ -1,0 +1,14 @@
+{
+  "keyframe": false,
+  "kind": 8,
+  "note": "A plain vertical Windows viewer wheel scroll.",
+  "payload": {
+    "scroll": {
+      "dx": 0.0,
+      "dy": -1.0,
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "timestamp": 1765300000.5
+}

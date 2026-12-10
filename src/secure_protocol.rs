@@ -18,6 +18,7 @@ pub const DEFAULT_INPUT: u8 = 10;
 // Keep a text request below one native batch, including temporary modifier ups.
 pub const MAX_TEXT_BYTES: usize = 192;
 pub struct QueuedInput {
+    pub key_mode: crate::input_policy::KeyMode,
     pub session: usize,
     pub event: crate::payloads::InputEvent,
     pub gate: crate::lock_policy::Snapshot,
@@ -653,18 +654,27 @@ mod tests {
 /// The helper separately owns only inputs that SendInput actually accepted.
 #[derive(Default)]
 pub struct Translator {
+    key_mode: crate::input_policy::KeyMode,
     keys: std::collections::BTreeMap<u16, u16>,
     scroll_x: f64,
     scroll_y: f64,
 }
 impl Translator {
+    pub fn new(key_mode: crate::input_policy::KeyMode) -> Self {
+        Self {
+            key_mode,
+            ..Self::default()
+        }
+    }
     pub fn translate(
         &mut self,
         event: &crate::payloads::InputEvent,
         rect: Rect,
         key: impl Fn(u16, bool) -> NativeInput,
     ) -> Vec<NativeInput> {
-        use crate::input_policy::{held_modifier, hid, is_modifier, scroll_delta};
+        use crate::input_policy::{
+            held_modifier, hid_for_mode, is_modifier, modifier_keys, scroll_delta,
+        };
         use crate::payloads::{InputEvent as E, PointerAction as P};
         match event {
             E::Key {
@@ -672,7 +682,7 @@ impl Translator {
                 down,
                 modifiers,
             } => {
-                let Some(vk) = hid(*hid_usage) else {
+                let Some(vk) = hid_for_mode(*hid_usage, self.key_mode) else {
                     return vec![];
                 };
                 if !down && !self.keys.contains_key(hid_usage) {
@@ -680,7 +690,7 @@ impl Translator {
                 }
                 let mut temporary = vec![];
                 if *down && !is_modifier(vk) {
-                    for (bit, m) in [(17, 0xa0), (18, 0xa2), (19, 0xa4), (20, 0xa2)] {
+                    for (bit, m) in modifier_keys(self.key_mode) {
                         if modifiers & (1 << bit) != 0
                             && !held_modifier(&self.keys, m)
                             && !temporary.contains(&m)
@@ -988,6 +998,7 @@ mod queue_tests {
     };
     fn item(session: usize, event: InputEvent) -> QueuedInput {
         QueuedInput {
+            key_mode: crate::input_policy::KeyMode::Alias,
             session,
             event,
             gate: Snapshot {
@@ -1107,5 +1118,70 @@ mod queue_tests {
             }
         )));
         assert!(q.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod key_mode_tests {
+    use super::*;
+    use crate::{input_policy::KeyMode, payloads::InputEvent};
+    fn key(vk: u16, down: bool) -> NativeInput {
+        NativeInput::Key {
+            vk: vk & 0xff,
+            scan: 0,
+            flags: u32::from(vk & 0x100 != 0) | if down { 0 } else { 2 },
+        }
+    }
+    #[test]
+    fn secure_command_flags_gui_ownership_and_text_release() {
+        let rect = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        for (mode, left, right) in [
+            (KeyMode::Alias, 0xa2, 0x1a3),
+            (KeyMode::Exact, 0x15b, 0x15c),
+        ] {
+            let mut translator = Translator::new(mode);
+            let event = |hid_usage, down, modifiers| InputEvent::Key {
+                hid_usage,
+                down,
+                modifiers,
+            };
+            assert_eq!(
+                translator.translate(&event(6, true, 1 << 20), rect, key),
+                vec![key(left, true), key(0x43, true), key(left, false)]
+            );
+            assert_eq!(
+                translator.translate(&event(6, false, 1 << 20), rect, key),
+                vec![key(0x43, false)]
+            );
+            for (usage, vk) in [(0xe3, left), (0xe7, right)] {
+                assert_eq!(
+                    translator.translate(&event(usage, true, 0), rect, key),
+                    vec![key(vk, true)]
+                );
+                // A held GUI key owns the Command modifier, so no temporary duplicate.
+                assert_eq!(
+                    translator.translate(&event(6, true, 1 << 20), rect, key),
+                    vec![key(0x43, true)]
+                );
+                translator.translate(&event(6, false, 0), rect, key);
+                assert_eq!(
+                    translator.translate(&event(usage, false, 0), rect, key),
+                    vec![key(vk, false)]
+                );
+            }
+            translator.translate(&event(0xe3, true, 0), rect, key);
+            let text = translator.translate(&InputEvent::Text { text: "a".into() }, rect, key);
+            assert_eq!(text.first(), Some(&key(left, false)));
+            assert!(
+                translator
+                    .translate(&event(0xe3, false, 0), rect, key)
+                    .is_empty()
+            );
+        }
     }
 }

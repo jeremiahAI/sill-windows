@@ -1,4 +1,41 @@
 //! End-user setup, also the single implementation a future MSI custom action calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SasPolicyState {
+    version: u32,
+    previous: Option<u32>,
+}
+/// Create a record only for a policy change, before touching policy, and retain
+/// the original record across upgrades.
+/// No record on uninstall means this installation never owned the policy.
+pub fn sas_policy_transition(
+    current: Option<u32>,
+    saved: Option<SasPolicyState>,
+    uninstall: bool,
+) -> anyhow::Result<(Option<u32>, Option<SasPolicyState>)> {
+    anyhow::ensure!(
+        saved.is_none_or(|s| s.version == 1),
+        "unknown SAS policy state version"
+    );
+    if uninstall {
+        return Ok((saved.map_or(current, |s| s.previous), None));
+    }
+    let enabled = match current {
+        None | Some(0) => 1,
+        Some(1) => 1,
+        Some(2 | 3) => 3,
+        Some(_) => anyhow::bail!("SoftwareSASGeneration must be a DWORD from 0 to 3"),
+    };
+    Ok((
+        Some(enabled),
+        saved.or_else(|| {
+            (Some(enabled) != current).then_some(SasPolicyState {
+                version: 1,
+                previous: current,
+            })
+        }),
+    ))
+}
 #[cfg(any(windows, test))]
 fn aside_name(
     path: &std::path::Path,
@@ -24,6 +61,7 @@ pub enum Step {
     InstallDriver,
     DisableDisplay,
     ConfigureService,
+    ConfigureSas,
     Firewall,
     Logon,
     StartService,
@@ -32,6 +70,7 @@ pub enum Step {
     RemoveService,
     RemoveFirewall,
     RemoveLogon,
+    RestoreSas,
     RemoveFiles,
     PurgeIdentity,
 }
@@ -48,6 +87,7 @@ pub fn plan(uninstall: bool, purge: bool) -> Vec<Step> {
             RemoveService,
             RemoveFirewall,
             RemoveLogon,
+            RestoreSas,
             RemoveFiles,
         ];
         if purge {
@@ -63,6 +103,7 @@ pub fn plan(uninstall: bool, purge: bool) -> Vec<Step> {
             InstallDriver,
             DisableDisplay,
             ConfigureService,
+            ConfigureSas,
             Firewall,
             Logon,
             StartService,
@@ -150,6 +191,130 @@ mod platform {
     };
     const RUN_KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run");
     const REG_NAME: PCWSTR = w!("SillWindows");
+    const SAS_KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+    const SAS_VALUE: PCWSTR = w!("SoftwareSASGeneration");
+    pub fn software_sas_policy() -> Result<Option<u32>> {
+        use windows::Win32::System::Registry::*;
+        let mut value = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                SAS_KEY,
+                SAS_VALUE,
+                RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+                None,
+                Some((&mut value as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        if result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND {
+            return Ok(None);
+        }
+        result
+            .ok()
+            .context("read SoftwareSASGeneration DWORD policy")?;
+        ensure!(size == 4, "invalid SoftwareSASGeneration DWORD size");
+        Ok(Some(value))
+    }
+    fn write_sas_policy(value: Option<u32>) -> Result<()> {
+        use windows::Win32::System::Registry::*;
+        unsafe {
+            let mut key = HKEY::default();
+            let result = if value.is_some() {
+                RegCreateKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    SAS_KEY,
+                    None,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE | KEY_WOW64_64KEY,
+                    None,
+                    &mut key,
+                    None,
+                )
+            } else {
+                RegOpenKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    SAS_KEY,
+                    None,
+                    KEY_SET_VALUE | KEY_WOW64_64KEY,
+                    &mut key,
+                )
+            };
+            if value.is_none() && (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND)
+            {
+                return Ok(());
+            }
+            result.ok()?;
+            let result = if let Some(value) = value {
+                RegSetValueExW(key, SAS_VALUE, None, REG_DWORD, Some(&value.to_le_bytes()))
+            } else {
+                RegDeleteValueW(key, SAS_VALUE)
+            };
+            let _ = RegCloseKey(key);
+            if !(value.is_none() && result == ERROR_FILE_NOT_FOUND) {
+                result.ok()?;
+            }
+        }
+        Ok(())
+    }
+    fn configure_sas(uninstall: bool) -> Result<()> {
+        let path = root()?.join("sas-policy.json");
+        let saved = match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                vdd::secure_file(&path)?;
+                Some(serde_json::from_slice::<SasPolicyState>(&fs::read(&path)?)?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if uninstall && saved.is_none() {
+            return Ok(());
+        }
+        // Uninstall restores the saved value even if policy was changed or its
+        // type is now invalid. It does not need to read the current DWORD.
+        let current = if uninstall {
+            None
+        } else {
+            software_sas_policy()?
+        };
+        let (wanted, record) = sas_policy_transition(current, saved, uninstall)?;
+        if saved.is_none()
+            && let Some(record) = record
+        {
+            use std::io::Write;
+            let temp = path.with_file_name("sas-policy.json.new");
+            if temp.exists() {
+                fs::remove_file(&temp)?;
+            }
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)?;
+            file.write_all(&serde_json::to_vec(&record)?)?;
+            file.sync_all()?;
+            drop(file);
+            vdd::secure_file(&temp)?;
+            unsafe {
+                // Publish only a complete, protected record. Never replace an
+                // existing backup, including one published by another repair.
+                MoveFileExW(
+                    PCWSTR(wide(&temp).as_ptr()),
+                    PCWSTR(wide(&path).as_ptr()),
+                    MOVEFILE_WRITE_THROUGH,
+                )?;
+            }
+        }
+        if uninstall || wanted != current {
+            write_sas_policy(wanted)?;
+        }
+        // Keep the record on a write failure, so a repair/uninstall can retry.
+        if uninstall {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
     const DRIVER_FILES: &[(&str, &[u8])] = &[
         (
             "MttVDD.inf",
@@ -799,6 +964,7 @@ mod platform {
                     InstallDriver => install_driver(&inf)?,
                     DisableDisplay => vdd::set_enabled(false)?,
                     ConfigureService => configure_service(&manager, &exe)?,
+                    ConfigureSas => configure_sas(false)?,
                     Firewall => firewall(&exe)?,
                     Logon => vdd::registry_string(
                         RUN_KEY,
@@ -863,6 +1029,7 @@ mod platform {
                     }
                     RemoveFirewall => remove_rule()?,
                     RemoveLogon => vdd::registry_string(RUN_KEY, REG_NAME, None)?,
+                    RestoreSas => configure_sas(true)?,
                     RemoveFiles => {
                         vdd::registry_string(
                             w!("SOFTWARE\\MikeTheTech\\VirtualDisplayDriver"),
@@ -905,6 +1072,81 @@ pub use platform::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sas_policy_install_repair_and_exact_uninstall_restore() {
+        for (previous, installed) in [(None, 1), (Some(0), 1), (Some(2), 3)] {
+            let (current, state) = sas_policy_transition(previous, None, false).unwrap();
+            assert_eq!(current, Some(installed));
+            assert_eq!(state.unwrap().previous, previous);
+            let encoded = serde_json::to_vec(&state.unwrap()).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<SasPolicyState>(&encoded).unwrap(),
+                state.unwrap()
+            );
+            assert_eq!(
+                sas_policy_transition(current, state, false).unwrap(),
+                (current, state)
+            );
+            // Repair after another writer disables policy retains the original backup.
+            assert_eq!(
+                sas_policy_transition(Some(0), state, false).unwrap(),
+                (Some(1), state)
+            );
+            let (restored, removed) = sas_policy_transition(Some(3), state, true).unwrap();
+            assert_eq!((restored, removed), (previous, None));
+            assert_eq!(
+                sas_policy_transition(restored, removed, true).unwrap(),
+                (previous, None)
+            );
+        }
+        assert!(sas_policy_transition(Some(4), None, false).is_err());
+        assert!(
+            sas_policy_transition(
+                None,
+                Some(SasPolicyState {
+                    version: 2,
+                    previous: None
+                }),
+                true
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn sas_policy_unchanged_install_owns_nothing_until_a_repair_changes_policy() {
+        for enabled in [1, 3] {
+            let (_, state) = sas_policy_transition(Some(enabled), None, false).unwrap();
+            assert_eq!(state, None);
+            for hardened in [None, Some(0)] {
+                // An administrator's later hardening survives uninstall when
+                // install never changed the value and owns no record.
+                assert_eq!(
+                    sas_policy_transition(hardened, state, true).unwrap(),
+                    (hardened, None)
+                );
+                let (repaired, record) = sas_policy_transition(hardened, state, false).unwrap();
+                assert_eq!(repaired, Some(1));
+                assert_eq!(record.unwrap().previous, hardened);
+                assert_eq!(
+                    sas_policy_transition(Some(1), record, false).unwrap(),
+                    (Some(1), record)
+                );
+                assert_eq!(
+                    sas_policy_transition(Some(3), record, true).unwrap(),
+                    (hardened, None)
+                );
+            }
+            // Preserve even an existing record from older installs/repairs.
+            let original = Some(SasPolicyState {
+                version: 1,
+                previous: Some(enabled),
+            });
+            assert_eq!(
+                sas_policy_transition(Some(0), original, false).unwrap(),
+                (Some(1), original)
+            );
+        }
+    }
     #[test]
     fn aside_names_preserve_full_filename_and_skip_existing_candidates() {
         use std::path::Path;

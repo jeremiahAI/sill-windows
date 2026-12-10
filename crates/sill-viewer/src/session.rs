@@ -1,0 +1,541 @@
+use crate::{
+    hosts::{Endpoint, HostStore, SavedHost},
+    input::Step,
+    video::{Decoder, Parameters, Recovery},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use sill_core::{
+    identity::Identity,
+    link::{Link, TlsLink},
+    payloads::{CursorShape, Hello, StreamSource, Viewport},
+    wire::{self, Message, kind},
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::mpsc,
+};
+
+pub struct Options {
+    pub frames: u64,
+    pub fps: u32,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    pub source: String,
+    pub png: Option<PathBuf>,
+    pub script: Vec<Step>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            frames: 120,
+            fps: 60,
+            width: 1280.,
+            height: 720.,
+            scale: 1.,
+            source: "desktop".into(),
+            png: None,
+            script: vec![],
+        }
+    }
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Timings {
+    pub connect_tls_ms: f64,
+    pub hello_first_frame_ms: Option<f64>,
+    pub first_keyframe_ms: Option<f64>,
+    pub decode_ms_p50: f64,
+    pub decode_ms_p95: f64,
+    pub decode_ms_max: f64,
+    pub frames_received: u64,
+    pub frames_decoded: u64,
+    pub frames_dropped: u64,
+    pub achieved_fps: f64,
+    pub decoder: String,
+    pub adapter: String,
+}
+fn percentile(v: &mut [f64], q: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    if v.is_empty() {
+        0.
+    } else {
+        v[((v.len() - 1) as f64 * q).ceil() as usize]
+    }
+}
+fn sample(v: &mut Vec<i32>) -> (i32, i32) {
+    v.sort_unstable();
+    let pair = if v.is_empty() {
+        (-1, -1)
+    } else {
+        (v[v.len() / 2], *v.last().unwrap())
+    };
+    v.clear();
+    pair
+}
+fn source(catalog: &serde_json::Value, wanted: &str) -> Result<StreamSource> {
+    if wanted == "desktop" {
+        return Ok(StreamSource::Desktop {});
+    }
+    let title = wanted
+        .strip_prefix("window:")
+        .filter(|s| !s.is_empty())
+        .context("source must be desktop or window:<title substring>")?
+        .to_lowercase();
+    let windows = catalog["windows"]
+        .as_array()
+        .context("catalog has no windows")?;
+    let w = windows
+        .iter()
+        .find(|w| {
+            w["title"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(&title)
+        })
+        .context("no window matches requested title")?;
+    Ok(StreamSource::Window {
+        id: u32::try_from(w["id"].as_u64().context("invalid window id")?)?,
+    })
+}
+/// Reset the silence deadline after EVERY successful read, including partial payloads.
+async fn read_live(
+    r: &mut (impl AsyncRead + Unpin),
+    buf: &mut [u8],
+    rtt: &AtomicU64,
+) -> Result<()> {
+    let mut off = 0;
+    while off < buf.len() {
+        let end = (off + 256 * 1024).min(buf.len());
+        let n = tokio::time::timeout(
+            Duration::from_millis(6000.max(4 * rtt.load(Ordering::Relaxed))),
+            r.read(&mut buf[off..end]),
+        )
+        .await
+        .context("connection silent")??;
+        ensure!(n != 0, "host closed connection");
+        off += n;
+    }
+    Ok(())
+}
+async fn read_message(r: &mut (impl AsyncRead + Unpin), rtt: &AtomicU64) -> Result<Message> {
+    let mut h = [0; wire::HEADER_LEN];
+    read_live(r, &mut h, rtt).await?;
+    let n = u32::from_be_bytes(h[10..14].try_into()?) as usize;
+    let cap = if h[0] == kind::FRAME {
+        32 << 20
+    } else {
+        4 << 20
+    };
+    ensure!(n <= cap, "host payload exceeds cap");
+    let mut payload = vec![0; n];
+    read_live(r, &mut payload, rtt).await?;
+    Ok(Message {
+        video: None,
+        kind: h[0],
+        timestamp: f64::from_be_bytes(h[1..9].try_into()?),
+        keyframe: h[9] == 1,
+        payload,
+    })
+}
+struct Tasks(Vec<tokio::task::JoinHandle<Result<()>>>);
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        for t in &self.0 {
+            t.abort();
+        }
+    }
+}
+async fn send(tx: &mpsc::Sender<Message>, msg: Message) -> Result<()> {
+    ensure!(
+        msg.payload.len() <= wire::CLIENT_CAP,
+        "client payload exceeds cap"
+    );
+    tx.send(msg).await.context("session writer stopped")
+}
+
+/// Try saved routes 1s apart, immediately advancing on failure, with a 20s overall cap.
+pub async fn connect(
+    id: &Identity,
+    endpoints: &[Endpoint],
+    pin: [u8; 32],
+) -> Result<(TlsLink<tokio::net::TcpStream>, Endpoint)> {
+    ensure!(!endpoints.is_empty(), "no saved endpoints");
+    let mut pending = tokio::task::JoinSet::new();
+    let config = Arc::new(sill_core::tls::client_config(id, pin, "sill/1")?);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut next = 0;
+    let mut start = tokio::time::Instant::now();
+    let mut last = None;
+    loop {
+        if next < endpoints.len() && tokio::time::Instant::now() >= start {
+            let e = endpoints[next].clone();
+            next += 1;
+            let config = config.clone();
+            pending.spawn(async move {
+                crate::pair::dial_config(config, &e, "sill/1")
+                    .await
+                    .map(|l| (l, e))
+            });
+            start = tokio::time::Instant::now() + Duration::from_secs(1);
+        }
+        tokio::select! {
+            result=pending.join_next(),if !pending.is_empty()=>{match result.unwrap()? {Ok(v)=>return Ok(v),Err(e)=>{last=Some(e);if next==endpoints.len() && pending.is_empty(){return Err(last.unwrap());}start=tokio::time::Instant::now();}}},
+            _=tokio::time::sleep_until(start),if next<endpoints.len()=>{},
+            _=tokio::time::sleep_until(deadline)=>return Err(last.unwrap_or_else(||anyhow::anyhow!("all endpoints timed out")))
+        }
+    }
+}
+/// UI commands use the existing ordered writer; hook callbacks only enqueue work.
+pub enum Command {
+    Input(sill_core::payloads::InputEvent),
+    Viewport(Viewport),
+    Source(StreamSource),
+    KeyMode(crate::keymap::KeyMode),
+    Redraw,
+    RecreateDevice,
+    Disconnect,
+}
+#[derive(Debug, Serialize)]
+pub struct LiveStats {
+    pub decode_ms_p50: f64,
+    pub decode_ms_p95: f64,
+    pub decoder: String,
+    pub host_os: crate::keymap::HostOs,
+    pub key_map: crate::keymap::KeyMode,
+    /// Actual Hello payload, recorded to verify the host receives literal usages.
+    pub hello: serde_json::Value,
+    pub last_key_event: Option<serde_json::Value>,
+    pub decoder_resets: u64,
+    pub keyframe_requests: u64,
+}
+pub enum Event {
+    Catalog(serde_json::Value),
+    Host(SavedHost),
+    Cursor(CursorShape),
+    Stats(LiveStats),
+}
+pub trait Observer {
+    fn event(&mut self, event: Event) -> Result<()>;
+}
+pub struct Interactive<'a> {
+    pub commands: mpsc::UnboundedReceiver<Command>,
+    pub observer: &'a mut dyn Observer,
+}
+pub async fn run<T>(
+    link: TlsLink<T>,
+    host: &mut SavedHost,
+    store: Option<&HostStore>,
+    options: Options,
+    decoder: &mut impl Decoder,
+    connect_tls_ms: f64,
+) -> Result<Timings>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    run_inner(link, host, store, options, decoder, connect_tls_ms, None).await
+}
+/// Runs until disconnect, preserving the headless startup, liveness and recovery behavior.
+pub async fn run_interactive<T>(
+    link: TlsLink<T>,
+    host: &mut SavedHost,
+    store: Option<&HostStore>,
+    options: Options,
+    decoder: &mut impl Decoder,
+    interactive: Interactive<'_>,
+) -> Result<Timings>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    run_inner(link, host, store, options, decoder, 0., Some(interactive)).await
+}
+#[allow(clippy::too_many_arguments)]
+async fn run_inner<T>(
+    link: TlsLink<T>,
+    host: &mut SavedHost,
+    store: Option<&HostStore>,
+    options: Options,
+    decoder: &mut impl Decoder,
+    connect_tls_ms: f64,
+    mut interactive: Option<Interactive<'_>>,
+) -> Result<Timings>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    ensure!(
+        link.alpn() == "sill/1" && link.peer_key() == host.pin()?,
+        "session authentication mismatch"
+    );
+    ensure!(
+        options.frames > 0 && matches!(options.fps, 60 | 120),
+        "frames must be positive; fps must be 60 or 120"
+    );
+    let mut viewport = Viewport {
+        width: options.width,
+        height: options.height,
+        scale: Some(options.scale),
+        fps: Some(options.fps),
+        local_cursor: Some(true),
+    };
+    ensure!(viewport.valid(), "invalid viewport");
+    let (mut reader, mut writer) = link.into_split();
+    let (tx, mut out) = mpsc::channel::<Message>(128);
+    let (incoming, mut rx) = mpsc::channel::<Result<Message>>(32);
+    let gap = Arc::new(AtomicBool::new(false));
+    let received = Arc::new(AtomicU64::new(0));
+    let rtt = Arc::new(AtomicU64::new(0));
+    let mut tasks = Tasks(vec![]);
+    let errors = incoming.clone();
+    tasks.0.push(tokio::spawn(async move {
+        while let Some(m) = out.recv().await {
+            if let Err(e) = m.write(&mut writer).await {
+                let _ = errors.send(Err(anyhow::anyhow!("write failed: {e}"))).await;
+                return Err(e);
+            }
+        }
+        writer.shutdown().await?;
+        Ok(())
+    }));
+    let (g, n, r) = (gap.clone(), received.clone(), rtt.clone());
+    tasks.0.push(tokio::spawn(async move {
+        loop {
+            match read_message(&mut reader, &r).await {
+                Ok(m) => {
+                    if m.kind == kind::FRAME {
+                        n.fetch_add(1, Ordering::Relaxed);
+                        match incoming.try_send(Ok(m)) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                g.store(true, Ordering::Relaxed);
+                            }
+                            Err(_) => break,
+                        }
+                    } else if incoming.send(Ok(m)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = incoming.send(Err(e)).await;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }));
+    let hello = Hello {
+        protocol: Some(1),
+        app_version: Some(env!("CARGO_PKG_VERSION").into()),
+        build: Some("1".into()),
+        device: Some(crate::identity::computer_name()),
+        platform: Some("windows".into()),
+        keys: Some("exact".into()),
+        text_focus: Some(1),
+        ..Default::default()
+    };
+    // Both policies map on the viewer; the host must never remap those usages.
+    let hello_message = Message::json(kind::HELLO, &hello)?;
+    let hello_payload: serde_json::Value = serde_json::from_slice(&hello_message.payload)?;
+    send(&tx, hello_message).await?;
+    let began = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut second = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+    let mut ready = false;
+    let mut streaming = false;
+    let mut params: Option<Parameters> = None;
+    let mut need_key = true;
+    let mut recovery = Recovery::default();
+    let mut times = Timings {
+        connect_tls_ms,
+        ..Default::default()
+    };
+    let mut decode_ms = vec![];
+    let mut ages = vec![];
+    let mut rtts = vec![];
+    let mut second_frames = 0;
+    let mut script = options.script.into_iter();
+    let mut script_started = false;
+    let mut script_at = Instant::now();
+    let mut xy = [0.5, 0.5];
+    let mut first_decoded = None;
+    let mut last_decoded_at = Instant::now();
+    let mut last_key_event = None;
+    let mut decoder_resets = 0;
+    let mut keyframe_requests = 0;
+    loop {
+        let elapsed = began.elapsed().as_secs_f64();
+        if !ready && elapsed > 10. {
+            bail!("no window list in 10 s");
+        }
+        if interactive.is_none() && times.frames_decoded >= options.frames && !script_started {
+            if let Some(path) = &options.png {
+                decoder.rgba()?.save(path)?;
+            }
+            script_started = true;
+        }
+        if script_started && Instant::now() >= script_at {
+            if let Some(step) = script.next() {
+                match &step {
+                    Step::Wait { wait_ms } => {
+                        script_at = Instant::now() + Duration::from_millis(*wait_ms);
+                    }
+                    Step::Png { png } => decoder.rgba()?.save(std::path::Path::new(png))?,
+                    _ => {
+                        for e in step.events(&mut xy, host.os, host.key_mode)? {
+                            send(&tx, crate::input::message(&e)?).await?;
+                        }
+                    }
+                }
+                // Yield to the receiver between script steps, even without an explicit wait.
+                tokio::task::yield_now().await;
+            } else {
+                break;
+            }
+        }
+        tokio::select! {
+            command=async { interactive.as_mut().expect("guarded interactive").commands.recv().await }, if interactive.is_some()=>{
+                match command {
+                    None | Some(Command::Disconnect)=>break,
+                    Some(Command::RecreateDevice)=>if let Err(e)=decoder.recreate_device() {
+                        if e.is::<crate::video::FatalPresentation>() {return Err(e);}
+                        need_key=true;decoder.reset();decoder_resets+=1;recovery.interrupted(elapsed);
+                    },
+                    Some(Command::Redraw)=>if let Err(e)=decoder.redraw() {
+                        if e.is::<crate::video::FatalPresentation>() {return Err(e);}
+                        need_key=true;decoder.reset();decoder_resets+=1;recovery.interrupted(elapsed);
+                    },
+                    Some(Command::Input(e))=>{
+                        if ready {
+                            let msg=crate::input::message(&e)?;
+                            if matches!(e,sill_core::payloads::InputEvent::Key{..}) {last_key_event=Some(serde_json::from_slice(&msg.payload)?);}
+                            send(&tx,msg).await?;
+                        }
+                    },
+                    Some(Command::Viewport(v))=>{ensure!(v.valid(),"invalid viewport");viewport=v;if ready {send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;}},
+                    Some(Command::Source(s))=>{if ready {send(&tx,Message::json(kind::SELECT_SOURCE,&s)?).await?;}},
+                    Some(Command::KeyMode(mode))=>{host.key_mode=mode;if let Some(s)=store {s.upsert(host.clone())?;}},
+                }
+            },
+            m=rx.recv()=>{
+                let m=m.context("session reader stopped")??;
+                match m.kind {
+                    kind::WINDOW_LIST=>{
+                        let catalog:serde_json::Value=serde_json::from_slice(&m.payload)?;
+                        if !ready {send(&tx,Message::json(kind::FETCH_MENU,&serde_json::json!({"token":1}))?).await?;send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;let selected=source(&catalog,&options.source)?;send(&tx,Message::json(kind::SELECT_SOURCE,&selected)?).await?;ready=true;streaming=true;if let Some(s)=store{s.upsert(host.clone())?;}}
+                        if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Catalog(catalog))?;}
+                    },
+                    kind::PARAMETER_SETS=>if let Ok(p)=Parameters::parse(&m.payload) && params.as_ref()!=Some(&p) {decoder.configure(&p)?;params=Some(p);need_key=true;},
+                    kind::FRAME=>{
+                        second_frames+=1;ages.push(((wire::now()-m.timestamp)*1000.).max(0.) as i32);
+                        times.hello_first_frame_ms.get_or_insert(elapsed*1000.);
+                        if m.keyframe {times.first_keyframe_ms.get_or_insert(elapsed*1000.);}
+                        // Hosts emit nothing on static screens. Only actual queue loss
+                        // or decode failure invalidates the reference chain over TCP.
+                        if gap.swap(false,Ordering::Relaxed) {need_key=true;decoder.reset();decoder_resets+=1;recovery.interrupted(elapsed);}
+                        if need_key && !m.keyframe {continue;}
+                        let Some(p)=&params else {continue;};
+                        let start=Instant::now();let result=p.frame(&m.payload).and_then(|mut bytes|{if need_key {let mut all=p.annex_b();all.append(&mut bytes);bytes=all;}decoder.decode(&bytes,m.timestamp)});
+                        match result {Ok(n)=>{decode_ms.push(start.elapsed().as_secs_f64()*1000.);times.frames_decoded+=n as u64;if n>0{first_decoded.get_or_insert_with(Instant::now);last_decoded_at=Instant::now();if m.keyframe{need_key=false;recovery.picture_back(elapsed);}}},Err(e)=>{if e.is::<crate::video::FatalPresentation>() {return Err(e);}need_key=true;decoder.reset();decoder_resets+=1;recovery.interrupted(elapsed);}}
+                    },
+                    kind::HOST_SETTINGS=>{if let Ok(v)=serde_json::from_slice::<serde_json::Value>(&m.payload){host.os=crate::keymap::HostOs::from_wire(v["os"].as_str());if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Host(host.clone()))?;}
+                        if let Some(s)=store{s.upsert(host.clone())?;}}},
+                    kind::MAC_INFO=>{if host.apply_info(&m.payload).unwrap_or(false) {if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Host(host.clone()))?;}
+                        if let Some(s)=store {s.upsert(host.clone())?;}}},
+                    kind::CURSOR_SHAPE=>{if let Ok(shape)=CursorShape::decode(&m.payload) && let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Cursor(shape))?;}},
+                    kind::PING=>send(&tx,Message::new(kind::PONG,m.payload)).await?,
+                    kind::PONG=>if m.payload.len()==8 {let sent=f64::from_be_bytes(m.payload[..].try_into()?);if sent.is_finite() && sent<=elapsed{rtts.push(((elapsed-sent)*1000.) as i32);}},
+                    kind::GOODBYE=>{let g:serde_json::Value=serde_json::from_slice(&m.payload).unwrap_or_default();bail!("host goodbye: {} {}",g["reason"].as_str().unwrap_or(""),g["message"].as_str().unwrap_or(""));},
+                    _=>{}
+                }
+            },
+            _=tick.tick()=>{
+                send(&tx,Message::new(kind::PING,began.elapsed().as_secs_f64().to_be_bytes().to_vec())).await?;
+                if recovery.ask(elapsed,streaming,rtt.load(Ordering::Relaxed) as f64){send(&tx,Message::new(kind::KEYFRAME_REQUEST,vec![])).await?;keyframe_requests+=1;}
+            },
+            _=second.tick()=>{
+                let (age,max_age)=sample(&mut ages);let (round,max_round)=sample(&mut rtts);if max_round>=0{rtt.store(max_round as u64,Ordering::Relaxed);}
+                let stats=serde_json::json!({"fps":second_frames,"frameAgeMs":age,"frameAgeMaxMs":max_age,"rttMs":round,"rttMaxMs":max_round,"device":crate::identity::computer_name()});second_frames=0;
+                send(&tx,Message::json(kind::CLIENT_STATS,&stats)?).await?;
+                if let Some(ui)=interactive.as_mut(){
+                    ui.observer.event(Event::Stats(LiveStats {
+                        decode_ms_p50:percentile(&mut decode_ms,0.5),decode_ms_p95:percentile(&mut decode_ms,0.95),
+                        decoder:decoder.name().into(),host_os:host.os,key_map:host.key_mode,hello:hello_payload.clone(),last_key_event:last_key_event.clone(),decoder_resets,keyframe_requests,
+                    }))?;
+                    decode_ms.clear();
+                }
+            },
+            _=tokio::time::sleep_until(script_at.into()),if script_started && script_at>Instant::now()=>{},
+        }
+        // A live host with ticks but no decodable video must not hang an ssh job forever.
+        ensure!(
+            (interactive.is_some() && first_decoded.is_some())
+                || script_started
+                || last_decoded_at.elapsed() < Duration::from_secs(30),
+            "no decoded frame for 30 s"
+        );
+    }
+    // A FIFO barrier ensures all scripted input has actually reached the socket before teardown.
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(5), &mut tasks.0[0]).await???;
+    times.frames_received = received.load(Ordering::Relaxed);
+    times.frames_dropped = times.frames_received.saturating_sub(times.frames_decoded);
+    times.decode_ms_p50 = percentile(&mut decode_ms, 0.5);
+    times.decode_ms_p95 = percentile(&mut decode_ms, 0.95);
+    times.decode_ms_max = decode_ms.last().copied().unwrap_or(0.);
+    times.achieved_fps = first_decoded
+        .map(|start: Instant| {
+            times.frames_decoded.saturating_sub(1) as f64 / start.elapsed().as_secs_f64().max(0.001)
+        })
+        .unwrap_or(0.);
+    times.decoder = decoder.name().into();
+    times.adapter = decoder.adapter().into();
+    Ok(times)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn fragmented_headers_caps_and_unknown_kinds() {
+        let (mut w, mut r) = tokio::io::duplex(32);
+        let writer = tokio::spawn(async move {
+            let m = Message::new(222, vec![1, 2, 3]);
+            for b in m.header().unwrap().into_iter().chain(m.payload) {
+                w.write_all(&[b]).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            let mut h = [0; 14];
+            h[0] = kind::TICK;
+            h[10..14].copy_from_slice(&(4u32 * 1024 * 1024 + 1).to_be_bytes());
+            w.write_all(&h).await.unwrap();
+        });
+        let rtt = AtomicU64::new(0);
+        let m = read_message(&mut r, &rtt).await.unwrap();
+        assert_eq!(m.kind, 222);
+        assert_eq!(m.payload, [1, 2, 3]);
+        assert!(read_message(&mut r, &rtt).await.is_err());
+        writer.await.unwrap();
+    }
+    #[test]
+    fn window_selection_and_stats_samples() {
+        let v = serde_json::json!({"windows":[{"title":"HELLO world","id":4294967295u32}]});
+        assert_eq!(
+            source(&v, "window:hello").unwrap(),
+            StreamSource::Window { id: u32::MAX }
+        );
+        assert!(source(&v, "window:missing").is_err());
+        assert_eq!(sample(&mut vec![]), (-1, -1));
+        assert_eq!(sample(&mut vec![10, 1, 3, 8]), (8, 10));
+    }
+}

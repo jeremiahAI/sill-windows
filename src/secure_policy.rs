@@ -5,6 +5,16 @@ pub const LOCK_APP_SETTLE: Duration = Duration::from_millis(500);
 pub const CONTINUITY: Duration = Duration::from_millis(150);
 pub const DEFAULT_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Reacquire/refresh the service lease before SAS after disconnect or expiry.
+pub fn sas_needs_secure_on(
+    claimed: bool,
+    has_pipe: bool,
+    now: Instant,
+    next_renew: Instant,
+) -> bool {
+    !claimed || !has_pipe || now >= next_renew
+}
+
 #[derive(Default)]
 pub struct LockApp {
     since: Option<Instant>,
@@ -96,6 +106,21 @@ impl Dismissal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sas_refreshes_unclaimed_disconnected_or_due_leases() {
+        let now = Instant::now();
+        let future = now + Duration::from_secs(5);
+        for claimed in [false, true] {
+            for has_pipe in [false, true] {
+                assert_eq!(
+                    sas_needs_secure_on(claimed, has_pipe, now, future),
+                    !claimed || !has_pipe
+                );
+                assert!(sas_needs_secure_on(claimed, has_pipe, now, now));
+                assert!(sas_needs_secure_on(claimed, has_pipe, future, now));
+            }
+        }
+    }
     #[test]
     fn settle_requires_locked_identity_and_continuous_observations() {
         let start = Instant::now();

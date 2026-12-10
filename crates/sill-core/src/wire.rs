@@ -1,3 +1,15 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Source,
+    Secure,
+    Placeholder,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoTag {
+    pub picture: Picture,
+    pub epoch: u64,
+}
+
 use anyhow::{Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -41,7 +53,7 @@ pub mod kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     /// Local-only provenance, never serialized onto the Android wire.
-    pub video: Option<crate::lock_policy::VideoTag>,
+    pub video: Option<VideoTag>,
     pub kind: u8,
     pub timestamp: f64,
     pub keyframe: bool,

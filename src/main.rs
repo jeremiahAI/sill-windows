@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use sill_windows::{
-    identity::{self, Identity},
+    identity,
     session::{self, Host},
 };
 use std::{
@@ -106,7 +106,7 @@ async fn main() -> Result<()> {
     }
     let directory = identity::default_directory()?;
     logging(&directory)?;
-    let mut id = Identity::load(&directory)?;
+    let mut id = identity::load(&directory)?;
     let command = args
         .first()
         .filter(|a| !a.starts_with("--"))

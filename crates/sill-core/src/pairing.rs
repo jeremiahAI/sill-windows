@@ -1,3 +1,10 @@
+pub fn address_literal(address: &str) -> String {
+    if address.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{address}]")
+    } else {
+        address.into()
+    }
+}
 use crate::{
     identity::{self, Identity},
     payloads::{PairRequest, PairResult},
@@ -141,7 +148,7 @@ impl PairingWindow {
         );
         for address in addresses {
             link.push_str("&a=");
-            link.push_str(&percent(&crate::stage2::address_literal(address)));
+            link.push_str(&percent(&address_literal(address)));
         }
         link
     }

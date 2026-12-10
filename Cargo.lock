@@ -1113,6 +1113,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "sill-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "hmac",
+ "p256",
+ "pbkdf2",
+ "rand",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "unicode-general-category",
+ "x509-parser",
+]
+
+[[package]]
+name = "sill-viewer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "if-addrs",
+ "image",
+ "mdns-sd",
+ "p256",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sill-core",
+ "socket2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+]
+
+[[package]]
 name = "sill-windows"
 version = "0.1.0"
 dependencies = [
@@ -1132,6 +1180,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sill-core",
  "socket2",
  "subtle",
  "tempfile",
