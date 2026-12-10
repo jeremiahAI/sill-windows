@@ -1,4 +1,22 @@
 //! End-user setup, also the single implementation a future MSI custom action calls.
+/// Host-only purge retains the viewer identity and migration tombstone.
+pub fn purge_host_data(directory: &std::path::Path) -> anyhow::Result<()> {
+    if !directory.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_name() == "viewer" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SasPolicyState {
@@ -57,6 +75,7 @@ pub enum Step {
     RequireElevation,
     StopHost,
     StopService,
+    ValidateViewerRuntime,
     CopyFiles,
     InstallDriver,
     DisableDisplay,
@@ -97,6 +116,7 @@ pub fn plan(uninstall: bool, purge: bool) -> Vec<Step> {
     } else {
         vec![
             RequireElevation,
+            ValidateViewerRuntime,
             StopService,
             StopHost,
             CopyFiles,
@@ -729,7 +749,9 @@ mod platform {
     }
     fn same_path(a: &Path, b: &Path) -> bool {
         use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-        unsafe { CompareStringOrdinal(&wide(a), &wide(b), true) == CSTR_EQUAL }
+        let a = fs::canonicalize(a).unwrap_or_else(|_| a.to_owned());
+        let b = fs::canonicalize(b).unwrap_or_else(|_| b.to_owned());
+        unsafe { CompareStringOrdinal(&wide(&a), &wide(&b), true) == CSTR_EQUAL }
     }
     struct StopMarker(PathBuf);
     impl Drop for StopMarker {
@@ -815,46 +837,10 @@ mod platform {
             }
             ensure!(
                 Instant::now() < deadline,
-                "Installed Sill host did not stop within 30 seconds. Close it and rerun setup."
+                "Sill is still open after 30 seconds. Close Connect, all stream windows and the Sill host, then rerun setup."
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-    }
-    fn replace_exe(root: &Path) -> Result<()> {
-        let source = std::env::current_exe()?;
-        let target = root.join("sill-windows.exe");
-        if fs::symlink_metadata(&target).is_ok() {
-            let old = root.join(format!("sill-windows-{}.old", std::process::id()));
-            fs::rename(&target, &old).context(
-                "Could not replace installed host; close the installed Sill host and retry",
-            )?;
-            let copy_source = if same_path(&source, &target) {
-                &old
-            } else {
-                &source
-            };
-            if let Err(e) = fs::copy(copy_source, &target) {
-                let _ = fs::rename(&old, &target);
-                return Err(e).context("copy replacement executable");
-            }
-            if let Err(e) = fs::remove_file(&old) {
-                ensure!(
-                    matches!(e.raw_os_error(), Some(5 | 32)),
-                    "delete old executable: {e}"
-                );
-                unsafe {
-                    MoveFileExW(
-                        PCWSTR(wide(&old).as_ptr()),
-                        PCWSTR::null(),
-                        MOVEFILE_DELAY_UNTIL_REBOOT,
-                    )?;
-                }
-            }
-        } else {
-            fs::copy(source, &target)?;
-        }
-        vdd::secure_file(&target)?;
-        Ok(())
     }
     fn remove_files(root: &Path) -> Result<()> {
         if !root.exists() {
@@ -922,6 +908,11 @@ mod platform {
                 use Step::*;
                 match step {
                     RequireElevation => {}
+                    ValidateViewerRuntime => sill_viewer::runtime::validate(
+                        std::env::current_exe()?
+                            .parent()
+                            .context("build output directory missing")?,
+                    )?,
                     StopHost => stop_host(&root, &manager)?,
                     StopService => stop_service(&manager)?,
                     CopyFiles => {
@@ -929,7 +920,19 @@ mod platform {
                         vdd::secure_directory(&root.join("driver"))?;
                         // Set the protected VDDPATH before the first driver bind.
                         vdd::write_config(crate::vdd::envelope(None, (1920, 1080), 60))?;
-                        replace_exe(&root)?;
+                        let source = std::env::current_exe()?
+                            .parent()
+                            .context("build output directory missing")?
+                            .to_path_buf();
+                        sill_viewer::runtime::validate(&source)?;
+                        let mut files = sill_viewer::runtime::FILES.to_vec();
+                        files.push("sill-windows.exe");
+                        sill_viewer::runtime::install_payload(
+                            &source,
+                            &root,
+                            &files,
+                            vdd::secure_file,
+                        )?;
                         for (name, bytes) in [
                             ("LICENSE", include_bytes!("../LICENSE").as_slice()),
                             ("NOTICE", include_bytes!("../NOTICE").as_slice()),
@@ -1041,9 +1044,7 @@ mod platform {
                     }
                     PurgeIdentity => {
                         let dir = crate::identity::default_directory()?;
-                        if dir.exists() {
-                            fs::remove_dir_all(dir)?;
-                        }
+                        super::purge_host_data(&dir)?;
                     }
                 }
                 Ok(())
@@ -1208,6 +1209,8 @@ mod tests {
         use Step::*;
         let p = plan(false, false);
         assert_eq!(p[0], RequireElevation);
+        assert_eq!(p[1], ValidateViewerRuntime);
+        assert!(!plan(true, false).contains(&ValidateViewerRuntime));
         for uninstall in [false, true] {
             let steps = plan(uninstall, false);
             assert!(
@@ -1226,5 +1229,33 @@ mod tests {
         assert!(!p.contains(&PurgeIdentity));
         assert_eq!(plan(true, true).last(), Some(&PurgeIdentity));
         assert!(!plan(false, true).contains(&PurgeIdentity));
+    }
+}
+
+#[cfg(test)]
+mod purge_tests {
+    #[test]
+    fn host_purge_retains_viewer_marker_and_pairing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("SillWindows");
+        std::fs::create_dir_all(root.join("viewer")).unwrap();
+        for file in [
+            "identity.dat",
+            "viewer/identity.dat",
+            "viewer/hosts.json",
+            "viewer/.migrated-v1",
+        ] {
+            std::fs::write(root.join(file), b"data").unwrap();
+        }
+        super::purge_host_data(&root).unwrap();
+        assert!(!root.join("identity.dat").exists());
+        for file in [
+            "viewer/identity.dat",
+            "viewer/hosts.json",
+            "viewer/.migrated-v1",
+        ] {
+            assert_eq!(std::fs::read(root.join(file)).unwrap(), b"data");
+        }
+        super::purge_host_data(&root).unwrap();
     }
 }

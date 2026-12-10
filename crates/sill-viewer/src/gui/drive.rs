@@ -19,7 +19,11 @@ unsafe extern "system" fn enumerate(hwnd: HWND, l: LPARAM) -> windows::core::BOO
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let find = unsafe { &mut *(l.0 as *mut Find) };
         let title = super::text(hwnd);
-        if unsafe { IsWindowVisible(hwnd) }.as_bool()
+        let mut class = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd, &mut class) };
+        let stream = String::from_utf16_lossy(&class[..n as usize]) == "SillViewer";
+        if stream
+            && unsafe { IsWindowVisible(hwnd) }.as_bool()
             && title.starts_with(&find.title)
             && find.hwnd.is_none()
         {
@@ -112,13 +116,6 @@ fn move_screen(x: i32, y: i32) -> Result<()> {
         0,
     )])
 }
-fn click_screen(x: i32, y: i32) -> Result<()> {
-    move_screen(x, y)?;
-    send(&[
-        mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
-        mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0),
-    ])
-}
 fn snapshot(hwnd: HWND, path: &str) -> Result<()> {
     unsafe {
         let mut r = RECT::default();
@@ -199,16 +196,9 @@ fn snapshot(hwnd: HWND, path: &str) -> Result<()> {
     }
 }
 fn cad_menu(hwnd: HWND) -> Result<()> {
+    // Windows reserves the physical chord; use the same command as Source > Ctrl+Alt+Del.
     unsafe {
-        let bar = GetMenu(hwnd);
-        ensure!(!bar.is_invalid(), "viewer has no stream menu");
-        let mut r = RECT::default();
-        GetMenuItemRect(Some(hwnd), bar, 0, &mut r)?;
-        click_screen((r.left + r.right) / 2, (r.top + r.bottom) / 2)?;
-        std::thread::sleep(Duration::from_millis(150));
-        let connection = GetSubMenu(bar, 0);
-        GetMenuItemRect(None, connection, 1, &mut r)?;
-        click_screen((r.left + r.right) / 2, (r.top + r.bottom) / 2)?;
+        PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(super::CAD), LPARAM(0))?;
     }
     Ok(())
 }
@@ -279,9 +269,7 @@ pub fn run(mut flags: HashMap<String, String>) -> Result<()> {
     let path = flags
         .remove("--script")
         .context("drive --script <JSON file> required")?;
-    let title = flags
-        .remove("--title")
-        .unwrap_or_else(|| "Sill Viewer —".into());
+    let title = flags.remove("--title").unwrap_or_default();
     ensure!(
         flags.is_empty(),
         "unknown drive options {:?}",

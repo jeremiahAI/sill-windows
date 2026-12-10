@@ -39,6 +39,7 @@ pub struct Found {
     pub addresses: Vec<Endpoint>,
     pub door: Door,
     pub tag: Option<String>,
+    pub hostname: Option<String>,
 }
 #[derive(Debug)]
 pub struct Row {
@@ -47,6 +48,7 @@ pub struct Row {
     pub os: HostOs,
     pub addresses: Vec<Endpoint>,
     pub door: Door,
+    pub nearby: bool,
 }
 pub fn dev_self(flag: bool) -> bool {
     flag || std::env::var("SILL_VIEWER_DEV").as_deref() == Ok("1")
@@ -58,14 +60,28 @@ pub fn merge(
     local: &[IpAddr],
     show_self: bool,
 ) -> Vec<Row> {
+    let own = if show_self {
+        None
+    } else {
+        crate::identity::local_host_fingerprint()
+    };
+    merge_with_identity(saved, found, manual, local, show_self, own.as_deref())
+}
+pub fn merge_with_identity(
+    saved: &[SavedHost],
+    found: &[Found],
+    manual: Option<Endpoint>,
+    local: &[IpAddr],
+    show_self: bool,
+    own: Option<&str>,
+) -> Vec<Row> {
     let is_self = |e: &Endpoint| {
-        e.host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback() || local.contains(&ip))
-            || e.host.eq_ignore_ascii_case("localhost")
-            || e.host
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(&crate::identity::computer_name())
+        e.port == 7455
+            && (e
+                .host
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || local.contains(&ip))
+                || e.host.eq_ignore_ascii_case("localhost"))
     };
     let mut rows: Vec<_> = saved
         .iter()
@@ -75,9 +91,26 @@ pub fn merge(
             os: h.os,
             addresses: h.endpoints(),
             door: Door::PairingRequired,
+            nearby: false,
         })
         .collect();
     for f in found {
+        // The host advertises this SPKI-derived hostname, not a k TXT property.
+        // It is only a self-hiding hint, never an authenticated saved identity.
+        if !show_self
+            && own.is_some_and(|own| {
+                sill_core::identity::decode(own, 32).ok().is_some_and(|fp| {
+                    f.hostname.as_deref().is_some_and(|name| {
+                        name.eq_ignore_ascii_case(&format!(
+                            "sill-{}.local.",
+                            sill_core::identity::mac_id(&fp.try_into().unwrap())
+                        ))
+                    })
+                })
+            })
+        {
+            continue;
+        }
         let matched = saved.iter().position(|h| {
             f.door != Door::Plain
                 && f.tag
@@ -94,6 +127,7 @@ pub fn merge(
                 }
             }
             rows[i].addresses = addresses;
+            rows[i].nearby = true;
         } else {
             rows.push(Row {
                 id: None,
@@ -101,6 +135,7 @@ pub fn merge(
                 os: HostOs::Mac,
                 addresses: f.addresses.clone(),
                 door: f.door,
+                nearby: true,
             });
         }
     }
@@ -113,9 +148,16 @@ pub fn merge(
             os: HostOs::Mac,
             addresses: vec![e],
             door: Door::PairingRequired,
+            nearby: false,
         });
     }
-    rows.retain(|r| show_self || !r.addresses.iter().any(&is_self));
+    rows.retain(|r| {
+        show_self
+            || match (r.id.as_deref(), own) {
+                (Some(id), Some(own)) => id != own,
+                _ => r.addresses.is_empty() || !r.addresses.iter().all(&is_self),
+            }
+    });
     rows
 }
 pub fn browse(seconds: Duration) -> Result<Vec<Found>> {
@@ -186,6 +228,7 @@ fn browse_updates(
                             addresses,
                             door: d,
                             tag: t,
+                            hostname: Some(s.get_hostname().to_owned()),
                         },
                     );
                 }
@@ -249,6 +292,7 @@ mod tests {
             addresses: vec![v4.clone(), v6.clone()],
             door: Door::PairingRequired,
             tag: Some("oaKjpKWmL4V47Ctm".into()),
+            hostname: None,
         };
         assert_eq!(
             &merge(&[h.clone()], std::slice::from_ref(&found), None, &[], true)[0].addresses[..3],
@@ -265,5 +309,87 @@ mod tests {
         let e = Endpoint::parse("127.0.0.1").unwrap();
         assert!(merge(&[], &[], Some(e.clone()), &[], false).is_empty());
         assert_eq!(merge(&[], &[], Some(e), &[], true).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod self_identity_tests {
+    use super::*;
+    #[test]
+    fn fingerprint_hides_remote_route_and_dev_override_restores_it() {
+        let own = sill_core::identity::encode(&[1; 32]);
+        let h: SavedHost = serde_json::from_value(serde_json::json!({"id":own,"name":"self","addresses":[{"host":"remote-alias.ts.net","port":7455}],"port":7455})).unwrap();
+        let found = Found {
+            name: "self".into(),
+            addresses: h.addresses.clone(),
+            door: Door::Open,
+            tag: None,
+            hostname: Some(format!(
+                "sill-{}.local.",
+                sill_core::identity::mac_id(&[1; 32])
+            )),
+        };
+        assert!(
+            merge_with_identity(
+                std::slice::from_ref(&h),
+                std::slice::from_ref(&found),
+                None,
+                &[],
+                false,
+                Some(&own)
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            merge_with_identity(&[h], &[found], None, &[], true, Some(&own)).len(),
+            2
+        );
+        let local = "100.64.1.2".parse().unwrap();
+        assert!(
+            merge_with_identity(
+                &[],
+                &[],
+                Some(Endpoint::parse("100.64.1.2").unwrap()),
+                &[local],
+                false,
+                None
+            )
+            .is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod route_safety_tests {
+    use super::*;
+    #[test]
+    fn discovery_cannot_create_saved_ids_and_fallback_keeps_tunnels_and_remote_routes() {
+        let found = Found {
+            name: "spoof".into(),
+            hostname: Some("attacker.local.".into()),
+            addresses: vec![Endpoint::parse("10.0.0.2").unwrap()],
+            door: Door::Open,
+            tag: None,
+        };
+        let rows = merge_with_identity(&[], &[found], None, &[], false, None);
+        assert!(rows[0].id.is_none());
+        let tunnel = Endpoint::parse("127.0.0.1:7456").unwrap();
+        assert_eq!(
+            merge_with_identity(&[], &[], Some(tunnel), &[], false, None).len(),
+            1
+        );
+        let saved: SavedHost = serde_json::from_value(serde_json::json!({"id":sill_core::identity::encode(&[2;32]),"name":"remote","addresses":[{"host":"10.0.0.2","port":7455},{"host":"remote.ts.net","port":7455}],"port":7455})).unwrap();
+        assert_eq!(
+            merge_with_identity(
+                &[saved],
+                &[],
+                None,
+                &["10.0.0.2".parse().unwrap()],
+                false,
+                None
+            )
+            .len(),
+            1
+        );
     }
 }

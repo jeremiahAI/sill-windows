@@ -1141,6 +1141,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "find-msvc-tools",
  "if-addrs",
  "image",
  "mdns-sd",
@@ -1181,6 +1182,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sill-core",
+ "sill-viewer",
  "socket2",
  "subtle",
  "tempfile",

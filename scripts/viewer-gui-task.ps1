@@ -1,7 +1,7 @@
-param([Alias("Args")][string]$ViewerArgs = "", [string]$Exe = "$env:USERPROFILE\Code\sill-windows-viewer\target\release\sill-viewer.exe")
+param([Alias("Args")][string]$ViewerArgs = "", [string]$Exe = "$env:USERPROFILE\Code\sill-windows-viewer\target\release\sill-windows.exe")
 $ErrorActionPreference = "Stop"
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Build the viewer first: $Exe" }
-$action = "`"$Exe`" gui $ViewerArgs"
+$action = "`"$Exe`" view $ViewerArgs"
 # /it defaults to the current account. Avoid alternate-account password prompts.
 $runAs = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 # A past start DATE is essential: the task must never fire on its own later today.

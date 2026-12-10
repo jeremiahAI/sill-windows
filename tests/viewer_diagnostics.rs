@@ -6,7 +6,8 @@ fn unknown_flags_do_not_echo_secrets() {
         vec!["list", "--code", secret],
         vec!["pair", "--host", "terra", "--code", secret, "--cod", secret],
     ] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sill-viewer"))
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sill-windows"))
+            .arg("viewer")
             .args(args)
             .output()
             .unwrap();

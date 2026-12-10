@@ -8,14 +8,20 @@ use std::{
 };
 
 pub fn load(directory: &Path) -> Result<Identity> {
-    Identity::load_with_storage(
+    let identity = Identity::load_with_storage(
         directory,
         Storage {
             seal,
             unseal,
             atomic_write,
         },
-    )
+    )?;
+    // Public discovery hint; the viewer never opens this host's sealed secrets.
+    atomic_write(
+        &directory.join("host-id.txt"),
+        encode(&identity.fingerprint).as_bytes(),
+    )?;
+    Ok(identity)
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {

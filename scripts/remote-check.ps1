@@ -12,7 +12,9 @@ $x = if ($Extra) { $Extra.Split(" ") } else { @() }
 function Run($a) { & cargo @a @x 2>&1 | ForEach-Object { Write-Host "$_" }; return [int]$LASTEXITCODE }
 switch ($Mode) {
   "ver"   { cargo --version; Get-ChildItem -Name; exit 0 }
-  "test"  { exit (Run @("test", "--workspace", "--release", "--locked")) }
+  # Baseline session-0 host failures must not prevent the PE/runtime integration
+  # checks (or other workspace test binaries) from running.
+  "test"  { exit (Run @("test", "--workspace", "--release", "--locked", "--no-fail-fast")) }
   "build" { exit (Run @("build", "--workspace", "--release", "--locked")) }
-  default { $c = Run @("test", "--workspace", "--release", "--locked"); $b = Run @("build", "--workspace", "--release", "--locked"); Write-Host "BUILD_EXIT=$b"; if ($b) { exit $b }; exit $c }
+  default { $c = Run @("test", "--workspace", "--release", "--locked", "--no-fail-fast"); $b = Run @("build", "--workspace", "--release", "--locked"); Write-Host "BUILD_EXIT=$b"; if ($b) { exit $b }; exit $c }
 }

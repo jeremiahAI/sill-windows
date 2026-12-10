@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
+autobins = false
 
 [dependencies]
 sill-core = { path = "../sill-core" }
@@ -26,5 +27,14 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+[build-dependencies]
+find-msvc-tools = "=0.1.17"
+
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true }
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_DataExchange",
+    "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell",
+] }

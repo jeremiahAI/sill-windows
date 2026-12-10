@@ -235,6 +235,7 @@ impl HevcDecoder {
     }
     /// The GUI may supply its render device; decoded textures stay on it.
     pub fn with_device(mode: Mode, device: Option<Device>) -> Result<Self> {
+        crate::runtime::initialize()?;
         let mut d = Self {
             requested: mode,
             device,
@@ -504,6 +505,7 @@ mod tests {
     use super::*;
     #[test]
     fn failed_open_never_publishes_an_unopened_context() -> Result<()> {
+        crate::runtime::use_cargo_profile_dir_for_tests();
         let mut d = HevcDecoder::with_device(Mode::Sw, None)?;
         let p = Parameters::parse(&[4, 3, 0, 2, 64, 1, 0, 2, 66, 1, 0, 2, 68, 1])?;
         d.configure(&p)?;
@@ -517,6 +519,8 @@ mod tests {
     }
     #[test]
     fn nv12_bounds_and_full_range_repack() -> Result<()> {
+        crate::runtime::use_cargo_profile_dir_for_tests();
+        crate::runtime::initialize()?;
         unsafe {
             let raw = av_frame_alloc();
             ensure!(!raw.is_null(), "allocate test frame");

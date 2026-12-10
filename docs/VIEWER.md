@@ -1,13 +1,13 @@
 # Sill Windows viewer
 
-`crates/sill-viewer` is a plain Win32/D3D11 Windows viewer. No subcommand opens
-the host list. The protocol, persistence, discovery, keymap, input and session
+`crates/sill-viewer` is a library containing the portable viewer core and plain
+Win32/D3D11 GUI. `sill-windows.exe` both hosts and views; `view` opens **Connect**. The protocol, persistence, discovery, keymap, input and session
 code also compile and test on macOS; `test` remains available for headless checks.
 No UI framework or new dependency version is used.
 
 ## Running
 
-Build with `cargo build -p sill-viewer --release`. On Windows, set `FFMPEG_DIR`
+Build with `cargo build --workspace --release`. On Windows, set `FFMPEG_DIR`
 to the FFmpeg 8.1 shared distribution, containing `include`, `lib` and `bin`.
 `build.rs` links avcodec/avutil/swscale and copies avcodec-62, avutil-60,
 swscale-9 and swresample-6 DLLs into the Cargo profile directory beside the
@@ -16,19 +16,19 @@ or additional Windows C toolchain. Regenerate the checked-in bindings with
 `scripts/gen-ffmpeg-bindings.sh`; the original generated header is retained.
 
 ```powershell
-sill-viewer
-sill-viewer --dev-self
-sill-viewer gui --host 'Work Mac' --source desktop --stats-file C:\Temp\viewer.jsonl
-sill-viewer gui --host terra:7455 --source 'window:Terminal' --fullscreen
-sill-viewer drive --script input.json
-sill-viewer list --seconds 3
-sill-viewer list --dev-self
-sill-viewer pair --host terra:7455 --code '4829 1355 7208'
-sill-viewer test --host terra:7455 --frames 120 --fps 60 --source desktop --png last.png --json
-sill-viewer test --host 'Work Mac' --source 'window:Terminal' --decoder sw --script input.json
+sill-windows view
+sill-windows view --dev-self
+sill-windows view --host 'Work Mac' --source desktop --stats-file C:\Temp\viewer.jsonl
+sill-windows view --host my-pc:7455 --source 'window:Terminal' --fullscreen
+sill-windows viewer drive --script input.json
+sill-windows viewer list --seconds 3
+sill-windows viewer list --dev-self
+sill-windows viewer pair --host my-pc:7455 --code '4829 1355 7208'
+sill-windows viewer test --host my-pc:7455 --frames 120 --fps 60 --source desktop --png last.png --json
+sill-windows viewer test --host 'Work Mac' --source 'window:Terminal' --decoder sw --script input.json
 ```
 
-A session requires a previously paired host. `--host` resolves a full saved
+Headless `viewer test` requires a previously paired host. `--host` resolves a full saved
 fingerprint, an exact name (case insensitive), or a saved address. Ambiguous
 names fail. `--decoder auto` prefers hardware and falls back to software;
 `hw` requires working HEVC Main hardware, so a test cannot silently pass via
@@ -37,8 +37,12 @@ software. `sw` explicitly uses libavcodec software. Default viewport is
 accepts 60 or 120. `--source desktop` requests the desktop; `window:<substring>`
 selects the first matching title in the received catalog, case insensitive.
 
-The identity is independent of the host installation: `%APPDATA%\SillViewer\`
-on Windows, `~/Library/Application Support/SillViewer/` on macOS. Windows seals
+The identity is independent of the host installation: `%LOCALAPPDATA%\SillWindows\viewer\`
+on Windows, `~/Library/Application Support/SillViewer/` for portable macOS tests.
+On first use, files are copied from `%APPDATA%\SillViewer` and then
+`%LOCALAPPDATA%\SillViewer`, keeping existing destination files. A marker is
+written last under a named mutex and file lock; migration resumes after interruption and never deletes the old
+folders. Missing AppData environment variables are resolved through Windows known folders before marking migration complete. The viewer key and host list migrate together without re-pairing. Windows seals
 `identity.dat` with per-user DPAPI; macOS test storage uses a mode-600 file.
 `hosts.json` contains full canonical base64url SPKI fingerprints (`id`), names,
 addresses with individual ports, remote port, `os`, `keyMode`, recognition key,
@@ -71,7 +75,7 @@ the protocol's missing-OS default, and its ID is printed as `unpaired`.
 | `decode` | Windows-only device support check, HEVC hardware/software decoding, owning GPU frames and PNG readback. |
 | `interaction` | Portable letterbox/1:1 coordinates, held keys, release chord and focus cleanup. |
 | `gui` | Win32 host list, pairing/send-keys dialogs, menus, hook, GPU presentation, cursor and SendInput evidence driver. |
-| `main` | Argument validation, GUI logging and gui/drive/list/pair/test entry points. |
+| root `viewer_cli` | Argument validation, GUI logging and view / viewer drive/list/pair/test entry points. |
 
 ## Protocol decisions and reference citations
 
@@ -105,6 +109,9 @@ is described by [fixtures/wire/README.md](../fixtures/wire/README.md).
 | Pointer coordinates are frame fractions, top-left origin, clamped 0..1, nonfinite→0. Left/right down/up are distinct events. Wheel uses plain dx/dy frame-fraction deltas, natural sign, with the last script pointer position and no scroll phase. | `AND/protocol/Payloads.kt:41`, `:45`; `AND/client/SillClient.kt:1032`, `:1041`; `docs/PROTOCOL.md:668`, `:690`. |
 | Keys use HID page 7 and Shift=1<<17, Control=1<<18, Option=1<<19, Command=1<<20. Physical character scan positions win over layout-remapped VK, modifiers retain left/right identity. | `AND/client/Keys.kt:43`, `:85`, `:129`, `:136`; `AND/protocol/Payloads.kt:62`; `docs/PROTOCOL.md:710`; Windows VK/extended counterparts: `src/input_policy.rs:276`. |
 | A chord sends modifier downs with accumulated bits, key down/up, then modifier ups in reverse order with cleared bits. Script text sends each US character via physical keymap; other Unicode scalars use one text event each; CRLF becomes one Return. | `AND/client/SillClient.kt:1077`; `AND/client/Keys.kt:27`, `:160`; `AND/protocol/Payloads.kt:50`; `docs/PROTOCOL.md:698`. |
+
+Without keyboard capture, Ctrl+K, Ctrl+W and Alt+F4 act on the viewer; Ctrl+N opens Add a device in Connect.
+The viewer always connects over TLS on every port, with no plain-TCP fallback.
 
 ## Key policy and shared vectors
 
@@ -281,21 +288,43 @@ errors go to stderr with a nonzero exit status.
 
 ## Interactive app
 
-The host list merges saved pins with a persistent Bonjour subscription and updates
-on resolves/removals. Rows show name, host OS, endpoints, pairing status and key
-mode. Select and double-click/Connect, or type a manual endpoint. Unpaired routes
-open a numeric 12-digit code dialog; host errors stay in that dialog. Remove saved
-host removes the pin locally. Unknown discovery OS is displayed as Mac, the core's
-protocol default; it is updated from authenticated session metadata after connection.
-Self hiding still uses the core policy; `--dev-self` / `SILL_VIEWER_DEV=1` exposes it.
+The tray's **Connect to a Device…** entry (above **Pair new device…**) launches
+`<same executable> view` without a console in the signed-in user's unelevated
+session, with null standard handles and handle inheritance disabled. An elevated host refuses to launch a viewer and asks the user to start Sill normally. Direct elevated viewer launches are refused too. The host's Devices / paired-device list still means devices allowed to
+control this PC. Viewer crashes are confined to the child process.
 
-The same native window switches to the stream view and returns to the host list
-with the reason on disconnect, EOF, goodbye or presentation failure. Connection,
-Keys, View and Source menus provide disconnect, the literal CAD chord, arbitrary
-named chords, the per-host key mode, fit/1:1, title stats, Desktop and live windows.
-A direct `gui --host` session bypasses the list and uses the saved pin (or asks for
-pairing for a new address). Fullscreen is a borderless monitor-sized window with
-its menu retained; disconnect restores the normal host-list window.
+**Connect** merges saved hosts with persistent Bonjour discovery. It starts at
+640×460, has a 520×380 minimum, and remembers its frame in a new
+`connect-frame-v1.json`. The plain native list shows Nearby / Saved / Remote
+states and each host's key mode; select and Connect, double-click, or Return.
+**Forget** removes only that saved host. **Shortcuts / Exact** changes its saved
+key mode. **Add by Address…** / Ctrl+N opens **Add a device**, with Address and an
+optional Pairing code. Empty code resolves the live Bonjour snapshot first. An unknown route may perform TLS only to learn the peer SPKI; it proceeds only if that key already belongs to a saved host, retaining that record's metadata and appending the new route. Unknown keys require a pairing code before Hello, streaming or input. Twelve digits pair; a `sill:` link
+uses its pinned `qr` proof and saves all keepable link endpoints. Pairing-required responses keep the sheet open, focus
+the code, and display the first-time pairing message. The entire attempt has a
+20-second timeout. Success transfers the same connected socket and startup
+messages to the new stream window; it never redials after closing the sheet.
+
+Each connection opens an independent stream window in the viewer child. Closing
+Connect leaves existing streams alive. A second tray click or `view` focuses the
+existing Connect using a per-session named mutex and window class lookup. A
+`view --host ...` request forwards its options to that process and opens another
+stream; requests wait while an address dialog is open.
+Self hiding reads only the public `%LOCALAPPDATA%\SillWindows\host-id.txt` written by the host. The refresh worker reads it off the UI thread. Saved SPKI identities and discovered `sill-<macID>.local.` hostnames are compared against it; discovered TXT never supplies a saved row ID. Local-address fallback requires all routes to be local on port 7455, preserving port forwards and multi-address remote hosts. The client still authenticates with its
+separate viewer P-256 identity. `--dev-self` / `SILL_VIEWER_DEV=1` exposes self.
+
+Stream windows use the host name, default to 1100×720 (minimum 700×420), and
+remember a separate frame per host. Connecting has Cancel; Connection ended has
+the actual reason, Reconnect, and Close. Reconnect preserves the saved pin and
+typed route. Native toolbar buttons provide Source, Shortcuts / Exact, Capture
+keyboard (Ctrl+Alt releases), Full screen, RTT, and Disconnect. The toolbar hides
+after two seconds away from the top and remains visible when Windows disables
+client-area animations. The Source menu also retains CAD, named chords, fit/1:1
+and stats; the scripted driver dispatches the same CAD command.
+
+M1 intentionally uses native list, fields, labelled buttons and menus. The later
+design task still owns the adaptive icon tiles, palette, typography, rounded
+cards, translucent floating capsule, RTT chip styling, tooltip polish and transitions.
 
 D3D11 decode and rendering share a multithread-protected device. The renderer uses
 two flip-discard BGRA buffers, a frame-latency waitable object with maximum latency
@@ -347,7 +376,7 @@ discovery snapshots, saved-host removal, and a default no-op decoder repaint hoo
 existing headless defaults and wire encoding remain the same. Interactive sessions
 allow a static picture to remain idle beyond the headless 30-second picture deadline.
 
-Logging appends to `%LOCALAPPDATA%\SillViewer\viewer.log`; default level is info,
+Logging appends to `%LOCALAPPDATA%\SillWindows\viewer\viewer.log`; default level is info,
 with `SILL_VIEWER_LOG=debug` for diagnostics. Win32 callbacks contain errors and
 panics. GPU/session work runs off the UI thread. Device removal/reset recreates the
 D3D11 device, swapchain, video processor and decoder, then requests a keyframe.
@@ -378,13 +407,13 @@ current account without alternate-account password prompts. Both default to the 
 focuses it, clicks the center to capture, then executes the same Step array as
 headless mode. Pointer moves/buttons/wheels and key chords use SendInput; Unicode
 uses Unicode packets. Coordinates are client-area fractions (use center points
-when letterboxing matters). `cad` clicks the Connection menu's CAD item using
-SendInput, since the system chord cannot reach a viewer hook. `png` captures the
+when letterboxing matters). `cad` dispatches the viewer's Ctrl+Alt+Del command (also available under Source),
+since Windows reserves the physical system chord. `png` captures the
 visible client rectangle from the desktop, so keep the viewer unobscured; it is a
 screen-evidence PNG rather than the headless decoder snapshot. Driver progress is
 printed, and errors are also logged by the executable.
 
-`gui --stats-file` flushes one JSON line per session second with `fps_presented`,
+`view --stats-file` flushes one JSON line per session second with `fps_presented`,
 `decode_ms_p50`, `decode_ms_p95`, `decoder`, `capture`, `key_map`, `host_os` and
 `last_key_event` (the complete most recently enqueued kind-8 key payload).
 Decode timings exclude upload, video processing and presentation. Stats remain
@@ -428,3 +457,74 @@ Exact keys sends left Control as HID `0xE0` with `modifiers:262144` (`1<<18`),
 and A as HID `0x04` with that same flag, then releases A and Control. The Hello
 advertises `keys:"exact"`. If TextEdit receives these payloads but does not execute
 Control+A as beginning-of-line, that behavior belongs to the Mac host/input path.
+
+## M1 verification (2026-12-10)
+
+The Mac workspace gate passes 236 tests: 31 core/corpus, 41 viewer (38 unit,
+3 TLS integrations), 162 host, 1 unified CLI parsing and 1 diagnostic integration.
+The interactive TLS integration exercises a prepared connection, replaying the
+startup messages and rejecting a second Hello on that same socket. Another TLS
+integration verifies the first-time pairing message without saving a host.
+A Windows-only passive smoke test copies just sill-windows.exe into an empty
+directory and runs `--selftest-protocol` with a system-only PATH to prove that
+host startup does not load FFmpeg.
+
+macOS formatting and workspace clippy pass, as does Windows-target viewer
+clippy/type checking. The latter skips the native ring build on the Mac and is
+not a native Windows link/runtime gate. The exact tray launcher also passed a
+Windows-target type check. `scripts/remote-check.sh both` could not reach the Windows test PC:
+SSH reported **No route to host** at its SSH address, before syncing anything.
+No installer, GUI task, driver or input script was run on the PC. Rerun the gate
+when the usual SSH/Tailscale route is available; only failures outside the
+script's session-0 baseline count.
+
+Manual PC verification after a successful native gate:
+
+1. In a normal PowerShell, enter `%USERPROFILE%\Code\sill-windows-viewer`.
+   Quit the current host through its tray menu before starting
+   `.\target\release\sill-windows.exe run` (both use TCP 7455).
+2. Click **Connect to a Device…** twice. Check that one **Connect** window opens
+   and is focused the second time. Check that **Pair new device…** and the
+   host's incoming-device entries are unchanged.
+3. Check the previously paired hosts, names, Nearby / Saved states, **Forget**,
+   and per-host **Shortcuts / Exact**. Confirm the new viewer directory has the
+   copied identity/hosts and the legacy folders still exist. This PC is hidden;
+   `.\target\release\sill-windows.exe view --dev-self` exposes it, including
+   when an existing Connect window receives that request.
+4. Use **Add by Address…** / Ctrl+N: try an empty address, an invalid code, a
+   saved address with an empty code, a valid 12-digit code and a `sill:` link.
+   Check grouping, Return, Escape, disabled Connect while busy, timeout copy,
+   and that a pairing-required host keeps the dialog open with code focus.
+5. Open two streams, including one via
+   `.\target\release\sill-windows.exe view --host "MacBook Pro" --source window:Untitled`.
+   Check separate stream windows, source menu, key mode, keyboard capture and
+   Ctrl+left Alt release, full-screen toggle, RTT, disconnect and Reconnect.
+   Close Connect and verify the streams remain. End the **view child process**
+   in Task Manager and verify the host process and incoming connection survive.
+6. Run
+   `.\target\release\sill-windows.exe viewer test --host "MacBook Pro" --frames 120 --json`
+   and the opt-in `viewer-gui-task.ps1` / `viewer-input-task.ps1` helpers or B4 `run.ps1`.
+   Use an unsaved TextEdit window for B4, as described above.
+7. After closing all Connect/stream windows, follow [INSTALL.md](INSTALL.md)
+   from elevated PowerShell. Check all four DLLs and three FFmpeg text files
+   beside the installed executable, installed tray launching, repair and
+   uninstall removal. For the missing-runtime negative check, copy only the
+   executable to a temporary folder: `--selftest-protocol` must succeed and
+   elevated `install` must fail at ValidateViewerRuntime before stopping the
+   installed host/service. No installation was performed by this task.
+
+## M1 review verification (2026-12-10)
+
+All fourteen review findings were confirmed and corrected. Mac `cargo test --workspace`
+passes **251 tests** (31 core/corpus, 54 viewer, 163 host, 2 CLI, 1 diagnostic),
+including fifteen added tests. Formatting and strict workspace clippy pass.
+Windows-target viewer clippy (all targets) and an all-targets root type check pass.
+The root check uses actual source with native build scripts disabled and cached
+FDK bindings; ring native compilation is bypassed, as in M1. These checks do not
+prove a native Windows executable, DPAPI, Win32 rendering or installer behavior.
+An optional root Windows all-targets clippy run also found the existing
+`items_after_test_module` lint at `src/input.rs:420`; that file was not changed.
+
+The remote check was **skipped at the user's instruction** because the PC is offline;
+no Windows PC was contacted. Native-only coverage includes a new missing-runtime
+smoke test with an untrusted working directory. It is type-checked but unexecuted.

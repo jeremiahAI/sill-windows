@@ -94,11 +94,16 @@ pub struct SavedHost {
     pub port: u16,
     #[serde(default)]
     pub os: HostOs,
+    /// Display-only OS hint; key translation continues to use HostOs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     #[serde(default)]
     pub key_mode: KeyMode,
     pub recognition_key: Option<String>,
     #[serde(default)]
     pub info_issued_at: f64,
+    #[serde(default)]
+    pub last_connected: Option<f64>,
     #[serde(default)]
     pub last_worked: Option<Endpoint>,
     /// Live Bonjour routes are session hints, never durable address history.
@@ -106,6 +111,17 @@ pub struct SavedHost {
     pub discovered: Vec<Endpoint>,
 }
 impl SavedHost {
+    /// Older caches have only HostOs. Its Mac default must not label an unknown discovery result.
+    pub fn platform_hint(&self) -> Option<&str> {
+        self.platform.as_deref().or(match self.os {
+            HostOs::Windows => Some("windows"),
+            HostOs::Mac if self.last_connected.is_some() || self.info_issued_at > 0. => {
+                Some("macos")
+            }
+            _ => None,
+        })
+    }
+
     fn validate(&self) -> Result<()> {
         self.pin()?;
         ensure!(self.port != 0, "invalid saved host port");
@@ -170,6 +186,7 @@ impl SavedHost {
             self.port = info.remote_port;
         }
         self.os = HostOs::from_wire(info.os.as_deref());
+        self.platform = info.os;
         let usable: Vec<_> = info
             .addresses
             .into_iter()
@@ -348,9 +365,11 @@ mod tests {
             addresses: vec![Endpoint::parse("terra").unwrap()],
             port: 7455,
             os: HostOs::Mac,
+            platform: None,
             key_mode: KeyMode::MacShortcuts,
             recognition_key: None,
             info_issued_at: 0.,
+            last_connected: None,
             last_worked: None,
             discovered: vec![],
         };
@@ -368,6 +387,7 @@ mod tests {
             addresses: vec![Endpoint::parse("192.168.1.2:63216").unwrap()],
             door: crate::discovery::Door::PairingRequired,
             tag: None,
+            hostname: None,
         };
         h.addresses
             .push(Endpoint::parse("192.168.1.2:63212").unwrap());
@@ -434,9 +454,11 @@ mod signed_tests {
             addresses: vec![Endpoint::parse("typed").unwrap()],
             port: 7455,
             os: HostOs::Mac,
+            platform: None,
             key_mode: KeyMode::Exact,
             recognition_key: None,
             info_issued_at: 0.,
+            last_connected: None,
             last_worked: None,
             discovered: vec![],
         };
@@ -449,6 +471,7 @@ mod signed_tests {
         let payload = serde_json::to_vec(&signed).unwrap();
         assert!(saved.apply_info(&payload).unwrap());
         assert_eq!(saved.os, HostOs::Windows);
+        assert_eq!(saved.platform_hint(), Some("windows"));
         assert_eq!(saved.name, "after");
         assert_eq!(saved.key_mode, KeyMode::Exact);
         assert_eq!(saved.addresses[0].host, "host.ts.net");

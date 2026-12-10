@@ -1,8 +1,10 @@
 //! Native Win32 shell. TLS/decode/presentation run together off the UI thread.
 mod cursor;
 pub mod drive;
+mod effects;
 mod hook;
 mod render;
+mod ui;
 
 use crate::{
     decode::{Device, HevcDecoder, Mode},
@@ -15,10 +17,10 @@ use crate::{
     video::{Decoder, Parameters, Rgba},
 };
 use anyhow::{Context, Result, ensure};
+type LiveLink = session::Prepared;
 use sill_core::payloads::{CursorShape, InputEvent, PointerAction, StreamSource};
 use std::{
     cell::RefCell,
-    collections::HashMap,
     fs::{File, OpenOptions},
     io::Write,
     path::PathBuf,
@@ -34,17 +36,17 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
-            Controls::{EM_SETCUEBANNER, EM_SETLIMITTEXT},
-            HiDpi::*,
-            Input::KeyboardAndMouse::*,
+            Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::SetWindowSubclass,
             WindowsAndMessaging::*,
         },
     },
     core::{PCWSTR, w},
 };
 
+const CAPTURE_READY: u32 = WM_APP + 21;
+const MENU_DONE: u32 = WM_APP + 22;
 const EVENT_MESSAGE: u32 = WM_APP + 1;
 pub(super) const KEY_MESSAGE: u32 = WM_APP + 2;
 // Read-only driver handshake: bit 0 = frame ready, bit 1 = captured, bit 2 = exact keys.
@@ -52,8 +54,16 @@ pub(super) const INPUT_STATE_MESSAGE: u32 = WM_APP + 3;
 const CONNECT: usize = 100;
 const REMOVE: usize = 101;
 const HOST_KEYS: usize = 102;
+const HOST_SHORTCUTS: usize = 112;
+const HOST_EXACT: usize = 113;
 const LIST: usize = 103;
 const MANUAL: usize = 104;
+const RECONNECT: usize = 105;
+const CLOSE: usize = 106;
+const FULLSCREEN: usize = 107;
+const CAPTURE: usize = 108;
+const SOURCE_PICKER: usize = 109;
+const CONNECT_WINDOW: usize = 110;
 const DISCONNECT: usize = 200;
 const CAD: usize = 201;
 const SEND_KEYS: usize = 202;
@@ -64,11 +74,23 @@ const ONE: usize = 221;
 const STATS: usize = 222;
 pub(super) const RECREATE_DEVICE: usize = 223;
 const SOURCE: usize = 1000;
+const SS_CENTER: u32 = 1;
+const SS_RIGHT: u32 = 2;
+const TILE_BASE: usize = 10000;
 const DIALOG_OK: usize = 300;
 const DIALOG_CANCEL: usize = 301;
 
 unsafe fn smsg(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe { SendMessageW(hwnd, msg, Some(w), Some(l)) }
+    if msg == WM_SETFONT {
+        effects::defer(move || unsafe {
+            if IsWindow(Some(hwnd)).as_bool() {
+                SendMessageW(hwnd, msg, Some(w), Some(l));
+            }
+        });
+        LRESULT(0)
+    } else {
+        unsafe { SendMessageW(hwnd, msg, Some(w), Some(l)) }
+    }
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -81,9 +103,12 @@ fn text(hwnd: HWND) -> String {
     }
 }
 fn set_text(hwnd: HWND, s: &str) {
-    unsafe {
-        let _ = SetWindowTextW(hwnd, PCWSTR(wide(s).as_ptr()));
-    }
+    let text = wide(s);
+    effects::defer(move || unsafe {
+        if IsWindow(Some(hwnd)).as_bool() {
+            let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
+        }
+    });
 }
 fn error(hwnd: HWND, s: &str) {
     tracing::error!("{s}");
@@ -97,31 +122,7 @@ fn error(hwnd: HWND, s: &str) {
     }
 }
 
-#[derive(Default)]
-pub struct Options {
-    pub host: Option<String>,
-    pub source: Option<String>,
-    pub fullscreen: bool,
-    pub stats_file: Option<PathBuf>,
-    pub dev_self: bool,
-}
-impl Options {
-    pub fn parse(mut flags: HashMap<String, String>) -> Result<Self> {
-        let options = Self {
-            host: flags.remove("--host"),
-            source: flags.remove("--source"),
-            fullscreen: flags.remove("--fullscreen").is_some(),
-            stats_file: flags.remove("--stats-file").map(Into::into),
-            dev_self: discovery::dev_self(flags.remove("--dev-self").is_some()),
-        };
-        ensure!(
-            flags.is_empty(),
-            "unknown GUI options {:?}",
-            flags.keys().collect::<Vec<_>>()
-        );
-        Ok(options)
-    }
-}
+pub use crate::options::Options;
 #[derive(Clone, Copy)]
 struct Settings {
     size: [u32; 2],
@@ -129,17 +130,19 @@ struct Settings {
     repaint: bool,
     dpi: f64,
 }
+struct RefreshedHosts {
+    saved: Vec<SavedHost>,
+    local: Vec<std::net::IpAddr>,
+    own: Option<String>,
+}
 enum UiEvent {
     Found(Vec<Found>),
-    Paired(u64, std::result::Result<SavedHost, String>),
-    Refreshed(
-        u64,
-        std::result::Result<(Vec<SavedHost>, Vec<std::net::IpAddr>), String>,
-    ),
+    Paired(u64, std::result::Result<Box<(SavedHost, LiveLink)>, String>),
+    Refreshed(u64, std::result::Result<RefreshedHosts, String>),
     Stored(std::result::Result<(), String>),
     Resolved(u64, Endpoint, std::result::Result<SavedHost, String>),
     Session(u64, Event),
-    Ended(u64, String),
+    Ended(u64, String, bool),
     Frame(u64, [u32; 2]),
     Stats(u64, serde_json::Value),
 }
@@ -351,12 +354,32 @@ struct Dialog {
     hwnd: HWND,
     edit: HWND,
     status: HWND,
-    pair: Option<Endpoint>,
+    address: Option<HWND>,
+    connect: HWND,
     busy: bool,
     id: u64,
+    address_error: HWND,
+    title: HWND,
 }
 struct App {
     hwnd: HWND,
+    is_stream: bool,
+    streams: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    requests: Arc<crate::instance::Inbox<Options>>,
+    request_options: Option<Options>,
+    toolbar: Vec<HWND>,
+    toolbar_panel: HWND,
+    tooltip: HWND,
+    tooltip_names: Vec<Vec<u16>>,
+    theme: ui::Theme,
+    grid: HWND,
+    tiles: Vec<HWND>,
+    hover: Vec<f64>,
+    scroll: i32,
+    empty: HWND,
+    toolbar_seen: Instant,
+    toolbar_visible: bool,
+    fullscreen_restore: Option<RECT>,
     directory: PathBuf,
     options: Options,
     notify: Notify,
@@ -371,8 +394,7 @@ struct App {
     saved: Vec<SavedHost>,
     store_busy: bool,
     store_writing: bool,
-    lookup_id: u64,
-    lookup_pending: bool,
+    lookup: crate::address::Lookup,
     dialog: Option<Dialog>,
     dialog_id: u64,
     refresh_id: u64,
@@ -391,6 +413,7 @@ struct App {
     host: Option<SavedHost>,
     sources: Vec<(u32, String)>,
     source: String,
+    menu_bar: HMENU,
     source_menu: HMENU,
     keys_menu: HMENU,
     view_menu: HMENU,
@@ -411,6 +434,76 @@ struct App {
     cancel_connect: Arc<AtomicBool>,
 }
 impl App {
+    fn frame_path(&self) -> PathBuf {
+        self.directory.join(if self.is_stream {
+            format!(
+                "stream-frame-m2-{}.json",
+                self.host
+                    .as_ref()
+                    .map(|h| h.id.as_str())
+                    .unwrap_or("address")
+            )
+        } else {
+            "connect-frame-m2.json".into()
+        })
+    }
+    fn save_frame(&self) {
+        unsafe {
+            if self.fullscreen_restore.is_some()
+                || IsZoomed(self.hwnd).as_bool()
+                || IsIconic(self.hwnd).as_bool()
+            {
+                return;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(self.hwnd, &mut r).is_ok() {
+                let _ = std::fs::write(
+                    self.frame_path(),
+                    serde_json::to_vec(&[
+                        r.left,
+                        r.top,
+                        (r.right - r.left) * 96 / self.theme.dpi as i32,
+                        (r.bottom - r.top) * 96 / self.theme.dpi as i32,
+                    ])
+                    .unwrap(),
+                );
+            }
+        }
+    }
+    fn restore_frame(&self) {
+        if let Ok(bytes) = std::fs::read(self.frame_path())
+            && let Ok([x, y, w, h]) = serde_json::from_slice::<[i32; 4]>(&bytes)
+        {
+            unsafe {
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let r = info.rcWork;
+                    let mut dpi = self.theme.dpi;
+                    let mut y_dpi = dpi;
+                    let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut y_dpi);
+                    let (w, h) = crate::design::restored_size(
+                        [w, h],
+                        [r.right - r.left, r.bottom - r.top],
+                        dpi,
+                        self.is_stream,
+                    );
+                    let hwnd = self.hwnd;
+                    let x = x.clamp(r.left, (r.right - w).max(r.left));
+                    let y = y.clamp(r.top, (r.bottom - h).max(r.top));
+                    effects::defer(move || {
+                        // Move monitors first. Apply the saved size after WM_DPICHANGED's
+                        // suggested rectangle, so it cannot overwrite the restored DIP size.
+                        let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                        let _ = effects::position(hwnd, None, x, y, w, h, SWP_NOZORDER);
+                    });
+                }
+            }
+        }
+    }
     fn store(&self) -> HostStore {
         HostStore::new(&self.directory)
     }
@@ -440,7 +533,14 @@ impl App {
                 WINDOW_EX_STYLE(0),
                 class,
                 PCWSTR(wide(label).as_ptr()),
-                WS_CHILD | WS_VISIBLE | style,
+                WS_CHILD
+                    | WS_VISIBLE
+                    | if class.to_string().unwrap_or_default() == "BUTTON" {
+                        WINDOW_STYLE(BS_OWNERDRAW as u32)
+                    } else {
+                        WINDOW_STYLE(0)
+                    }
+                    | style,
                 0,
                 0,
                 1,
@@ -452,7 +552,10 @@ impl App {
             )?
         };
         unsafe {
-            let font = GetStockObject(DEFAULT_GUI_FONT);
+            if class.to_string().is_ok_and(|name| name == "BUTTON") {
+                let _ = SetWindowSubclass(hwnd, Some(ui::single_click_button), 2, 0);
+            }
+            let font = self.theme.body;
             smsg(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         }
         self.children.push(hwnd);
@@ -465,40 +568,65 @@ impl App {
             WINDOW_STYLE(LBS_NOTIFY as u32) | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
             LIST,
         )?;
-        self.manual = self.child(
-            w!("EDIT"),
-            "",
-            WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_BORDER | WS_TABSTOP,
-            MANUAL,
-        )?;
-        self.child(w!("BUTTON"), "Connect / Pair", WS_TABSTOP, CONNECT)?;
-        self.child(w!("BUTTON"), "Remove saved host", WS_TABSTOP, REMOVE)?;
-        self.child(
-            w!("BUTTON"),
-            "Keys: Mac shortcuts / Exact keys",
-            WS_TABSTOP,
-            HOST_KEYS,
-        )?;
+        self.manual = self.child(w!("BUTTON"), "＋ Add by Address…", WS_TABSTOP, MANUAL)?;
+        self.child(w!("BUTTON"), "Connect", WS_TABSTOP, CONNECT)?;
+        self.child(w!("BUTTON"), "Forget", WS_TABSTOP, REMOVE)?;
+        self.child(w!("BUTTON"), "Shortcuts / Exact", WS_TABSTOP, HOST_KEYS)?;
         self.status = self.child(
             w!("STATIC"),
-            "Discovering hosts… Select a host or enter an address below.",
+            "Looking for devices on this network…",
             WINDOW_STYLE(0),
             0,
         )?;
+        self.child(w!("STATIC"), "Connect to a device", WINDOW_STYLE(0), 0)?;
         unsafe {
-            smsg(
-                self.manual,
-                EM_SETCUEBANNER,
-                WPARAM(0),
-                LPARAM(w!("Manual address — host:7455").0 as isize),
-            );
             SetTimer(Some(self.hwnd), 1, 25, None);
         }
-        self.hook = Some(hook::Hook::install(
-            self.hwnd,
-            self.capture.clone(),
-            self.input_epoch.clone(),
-        )?);
+        if self.is_stream {
+            self.hook = Some(hook::Hook::install(
+                self.hwnd,
+                self.capture.clone(),
+                self.input_epoch.clone(),
+            )?);
+            for child in &self.children {
+                unsafe {
+                    let _ = effects::show(*child, SW_HIDE);
+                }
+            }
+            return Ok(());
+        }
+        for i in [0, 2, 3, 4, 6] {
+            unsafe {
+                let _ = effects::show(self.children[i], SW_HIDE);
+            }
+        }
+        let surface = ui::Surface {
+            parent: self.hwnd,
+            theme: ui::Theme::new(ui::system_dark(), self.theme.dpi),
+            always_dark: false,
+            toolbar: false,
+            grid: true,
+            placements: vec![],
+        };
+        self.grid = unsafe {
+            ui::create_surface(
+                surface,
+                WINDOW_EX_STYLE(0),
+                w!("SillSurface"),
+                w!("Devices"),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                0,
+                0,
+                1,
+                1,
+                Some(self.hwnd),
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+            )?
+        };
+        let length = self.children.len();
+        self.empty = self.child(w!("BUTTON"), "Add by Address…", WS_TABSTOP, MANUAL)?;
+        self.children.truncate(length);
         self.layout()?;
         self.store_busy(true);
         self.refresh()?;
@@ -532,61 +660,92 @@ impl App {
             settings.repaint = true;
             settings.dpi = unsafe { GetDpiForWindow(self.hwnd) } as f64 / 96.;
         }
-        if self.commands.is_none() && self.children.len() >= 6 {
-            let scale = unsafe { GetDpiForWindow(self.hwnd) } as f64 / 96.;
-            let d = |n: f64| (n * scale).round() as i32;
-            let width = r.right;
-            let height = r.bottom;
+        if !self.is_stream && self.children.len() >= 7 {
+            let d = |n| self.theme.d(n);
             unsafe {
-                MoveWindow(
-                    self.list,
-                    d(12.),
-                    d(12.),
-                    (width - d(24.)).max(1),
-                    (height - d(164.)).max(1),
-                    true,
-                )?;
-                MoveWindow(
+                effects::move_window(
                     self.manual,
-                    d(12.),
-                    height - d(140.),
-                    (width - d(24.)).max(1),
-                    d(27.),
+                    r.right - d(202.),
+                    d(28.),
+                    d(174.),
+                    d(32.),
                     true,
                 )?;
-                MoveWindow(
-                    self.children[2],
-                    d(12.),
-                    height - d(103.),
-                    d(135.),
-                    d(30.),
+                effects::move_window(self.status, d(28.), d(62.), r.right - d(56.), d(22.), true)?;
+                effects::move_window(
+                    self.grid,
+                    0,
+                    d(100.),
+                    r.right,
+                    (r.bottom - d(100.)).max(1),
                     true,
                 )?;
-                MoveWindow(
-                    self.children[3],
-                    d(155.),
-                    height - d(103.),
-                    d(160.),
-                    d(30.),
+                effects::move_window(
+                    self.empty,
+                    (r.right - d(156.)) / 2,
+                    (r.bottom / 2 + d(118.)).min(r.bottom - d(44.)),
+                    d(156.),
+                    d(32.),
                     true,
                 )?;
-                MoveWindow(
-                    self.children[4],
-                    d(12.),
-                    height - d(66.),
-                    d(290.),
-                    d(27.),
-                    true,
-                )?;
-                MoveWindow(
-                    self.status,
-                    d(12.),
-                    height - d(32.),
-                    (width - d(24.)).max(1),
-                    d(26.),
-                    true,
-                )?;
+                let _ = effects::show(
+                    self.empty,
+                    if self.rows.is_empty() {
+                        SW_SHOW
+                    } else {
+                        SW_HIDE
+                    },
+                );
+                let _ = effects::show(
+                    self.grid,
+                    if self.rows.is_empty() {
+                        SW_HIDE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                let content = if self.rows.is_empty() {
+                    0
+                } else {
+                    crate::design::tile_rect(self.rows.len() - 1, r.right, self.theme.dpi, 0).y
+                        + d(168.)
+                };
+                self.scroll = self.scroll.clamp(0, (content - r.bottom).max(0));
+                let info = SCROLLINFO {
+                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                    fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                    nMin: 0,
+                    nMax: (content - 1).max(0),
+                    nPage: r.bottom.max(0) as u32,
+                    nPos: self.scroll,
+                    ..Default::default()
+                };
+                SetScrollInfo(self.hwnd, SB_VERT, &info, true);
+                let mut actual = RECT::default();
+                GetClientRect(self.hwnd, &mut actual)?;
+                if actual.right != r.right {
+                    return self.layout();
+                }
+                for (i, h) in self.tiles.iter().enumerate() {
+                    let t = crate::design::tile_rect(i, r.right, self.theme.dpi, self.scroll);
+                    effects::move_window(*h, t.x, t.y - d(100.), t.width, t.height, true)?;
+                }
+                let _ = InvalidateRect(Some(self.hwnd), None, true);
             }
+        }
+        if self.is_stream {
+            self.layout_toolbar(
+                self.toolbar_visible && self.commands.is_some() && self.frame != [0, 0],
+            )?;
+            self.layout_state()?;
+        }
+        unsafe {
+            let _ = RedrawWindow(
+                Some(self.hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            );
         }
         self.resize_at = Some(Instant::now());
         Ok(())
@@ -597,16 +756,31 @@ impl App {
         let store = self.store();
         let notify = self.notify.clone();
         std::thread::spawn(move || {
-            let result = store
-                .load()
-                .map(|saved| (saved, discovery::local_addresses()));
+            let result = store.load().map(|saved| RefreshedHosts {
+                saved,
+                local: discovery::local_addresses(),
+                own: identity::local_host_fingerprint(),
+            });
             notify.send(UiEvent::Refreshed(id, result.map_err(|e| format!("{e:#}"))));
         });
         Ok(())
     }
-    fn refreshed(&mut self, saved: Vec<SavedHost>, local: Vec<std::net::IpAddr>) -> Result<()> {
+    fn refreshed(
+        &mut self,
+        saved: Vec<SavedHost>,
+        local: Vec<std::net::IpAddr>,
+        own: Option<String>,
+    ) -> Result<()> {
+        let focused = self.tiles.contains(&unsafe { GetFocus() });
         let selected = self.selected().map(|r| (r.id.clone(), r.name.clone()));
-        self.rows = discovery::merge(&saved, &self.found, None, &local, self.options.dev_self);
+        self.rows = discovery::merge_with_identity(
+            &saved,
+            &self.found,
+            None,
+            &local,
+            self.options.dev_self,
+            own.as_deref(),
+        );
         unsafe {
             smsg(self.list, WM_SETREDRAW, WPARAM(0), LPARAM(0));
             smsg(self.list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
@@ -617,8 +791,16 @@ impl App {
                 .find(|h| Some(&h.id) == r.id.as_ref())
                 .map(|h| h.key_mode)
                 .unwrap_or_default();
+            let state = crate::design::state_line(
+                r.nearby,
+                saved
+                    .iter()
+                    .find(|h| Some(&h.id) == r.id.as_ref())
+                    .and_then(|h| h.last_connected),
+                sill_core::wire::now(),
+            );
             let label = format!(
-                "{}  |  {:?}  |  {}  |  {}  |  Keys: {}",
+                "{}  ·  {:?}  ·  {}  ·  {}  ·  {}",
                 r.name,
                 r.os,
                 r.addresses
@@ -626,7 +808,7 @@ impl App {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", "),
-                if r.id.is_some() { "paired" } else { "pair" },
+                state,
                 mode_name(mode)
             );
             unsafe {
@@ -648,8 +830,65 @@ impl App {
             smsg(self.list, WM_SETREDRAW, WPARAM(1), LPARAM(0));
             let _ = InvalidateRect(Some(self.list), None, true);
         }
+        set_text(
+            self.status,
+            &match self.rows.len() {
+                0 => "Looking for devices on this network…".into(),
+                1 => "1 device".into(),
+                n => format!("{n} devices"),
+            },
+        );
         self.saved = saved;
+        for h in std::mem::take(&mut self.tiles) {
+            unsafe {
+                let _ = effects::destroy(h);
+            }
+        }
+        self.hover = vec![0.; self.rows.len()];
+        for (i, row) in self.rows.iter().enumerate() {
+            let state = crate::design::state_line(
+                row.nearby,
+                self.saved
+                    .iter()
+                    .find(|h| Some(&h.id) == row.id.as_ref())
+                    .and_then(|h| h.last_connected),
+                sill_core::wire::now(),
+            );
+            let label = format!("{}, {}", row.name, state);
+            let tile = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("BUTTON"),
+                    PCWSTR(wide(&label).as_ptr()),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                    0,
+                    0,
+                    1,
+                    1,
+                    Some(self.grid),
+                    Some(HMENU((TILE_BASE + i) as *mut _)),
+                    Some(GetModuleHandleW(None)?.into()),
+                    None,
+                )?
+            };
+            unsafe {
+                let _ = SetWindowSubclass(tile, Some(ui::single_click_button), 2, 0);
+            }
+            self.tiles.push(tile);
+        }
+        self.layout()?;
+        if focused {
+            let index = unsafe { smsg(self.list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0 };
+            if index >= 0 {
+                self.select_tile(index as usize, true)?;
+            } else {
+                unsafe {
+                    let _ = effects::focus(Some(self.manual));
+                }
+            }
+        }
         if let Some(host) = self.options.host.take() {
+            self.request_options = Some(self.options.take_request());
             self.connect_requested(&host)?;
         }
         Ok(())
@@ -660,9 +899,7 @@ impl App {
             Ok(h) => self.start(h),
             Err(_) => {
                 let endpoint = Endpoint::parse(requested)?;
-                self.lookup_id += 1;
-                let id = self.lookup_id;
-                self.lookup_pending = true;
+                let id = self.lookup.begin();
                 self.store_busy(true);
                 let saved = self.saved.clone();
                 let requested = requested.to_owned();
@@ -681,20 +918,15 @@ impl App {
         }
     }
     fn connect_selected(&mut self) -> Result<()> {
-        let manual = text(self.manual);
-        if !manual.trim().is_empty() {
-            return self.connect_requested(&manual);
-        }
         let row = self
             .selected()
             .context("Select a host or enter an address")?;
-        if let Some(id) = &row.id {
-            let mut h = self
-                .saved
-                .iter()
-                .find(|h| &h.id == id)
-                .cloned()
-                .context("saved host disappeared")?;
+        if let Some(mut h) = self
+            .saved
+            .iter()
+            .find(|h| Some(&h.id) == row.id.as_ref())
+            .cloned()
+        {
             h.discovered = row.addresses.clone();
             self.start(h)
         } else {
@@ -703,10 +935,46 @@ impl App {
                 .first()
                 .context("host has no address")?
                 .clone();
-            self.open_dialog(Some(endpoint))
+            let plain = row.door != discovery::Door::PairingRequired;
+            self.open_add(Some(endpoint))?;
+            if plain {
+                self.dialog_ok()?;
+            }
+            Ok(())
         }
     }
     fn start(&mut self, host: SavedHost) -> Result<()> {
+        self.start_live(host, None)
+    }
+    fn start_live(&mut self, host: SavedHost, live: Option<LiveLink>) -> Result<()> {
+        if !self.is_stream {
+            let mut options = self
+                .request_options
+                .take()
+                .unwrap_or_else(|| self.options.clone());
+            options.host = None;
+            let streams = self.streams.clone();
+            let worker = std::thread::spawn(move || {
+                if let Err(e) = run_window(options, Some((host, live)), streams) {
+                    tracing::error!("stream window: {e:#}");
+                }
+            });
+            let mut workers = self.streams.lock().unwrap();
+            workers.retain(|w| !w.is_finished());
+            workers.push(worker);
+            return Ok(());
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+
+        while self.children.len() > 7 {
+            if let Some(h) = self.children.pop() {
+                unsafe {
+                    let _ = effects::destroy(h);
+                }
+            }
+        }
         ensure!(
             self.commands.is_none() && self.dialog.is_none(),
             "already connecting or a dialog is open"
@@ -731,14 +999,26 @@ impl App {
             .unwrap_or_else(|| "desktop".into());
         for c in &self.children {
             unsafe {
-                let _ = ShowWindow(*c, SW_HIDE);
+                let _ = effects::show(*c, SW_HIDE);
             }
         }
         self.menus()?;
-        if self.options.fullscreen {
+        self.make_toolbar()?;
+        self.child(
+            w!("STATIC"),
+            &format!("Connecting to {}…", host.name),
+            WINDOW_STYLE(SS_CENTER as u32),
+            0,
+        )?;
+        self.child(w!("STATIC"), "", WINDOW_STYLE(SS_CENTER), 0)?;
+        self.child(w!("BUTTON"), "Cancel", WS_TABSTOP, CLOSE)?;
+        self.child(w!("STATIC"), "", WINDOW_STYLE(0), 0)?;
+        self.update_theme()?;
+        self.layout_state()?;
+        if self.options.fullscreen && self.fullscreen_restore.is_none() {
             self.fullscreen()?;
         }
-        // SetMenu/SetWindowPos send nested WM_SIZE while App is borrowed.
+        // Deferred geometry will deliver WM_SIZE with App available.
         self.layout()?;
         self.title();
         let notify = self.notify.clone();
@@ -752,24 +1032,30 @@ impl App {
         self.worker = Some(std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<()> {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?;
+                    let rt = network_runtime();
                     rt.block_on(async {
                         let store = HostStore::new(&directory);
                         let id = identity::load(&directory)?;
                         let mut host = host;
                         let mut endpoints=host.endpoints();
-                        if let Ok(found)=tokio::task::spawn_blocking(||discovery::browse(Duration::from_secs(1))).await?
+                        if live.is_none() && let Ok(found)=tokio::task::spawn_blocking(||discovery::browse(Duration::from_secs(1))).await?
                             && let Some(row)=discovery::merge(&[host.clone()],&found,None,&[],true).into_iter().find(|r|r.id.as_deref()==Some(&host.id)) {endpoints=row.addresses;}
 
                         if cancel_connect.load(Ordering::Acquire){return Ok(());}
-                        let connecting=session::connect(&id,&endpoints,host.pin()?);tokio::pin!(connecting);
-                        let (link,endpoint)=loop{tokio::select!{
-                            result=&mut connecting=>break result?,
-                            _=tokio::time::sleep(Duration::from_millis(50))=>{if cancel_connect.load(Ordering::Acquire){return Ok(());}}
-                        }};
+                        let (link, endpoint) = if let Some(link) = live {
+                            (link, host.last_worked.clone().context("connected endpoint missing")?)
+                        } else {
+                            let connecting=tokio::time::timeout(Duration::from_secs(20), async {
+                                let (link,endpoint) = session::connect(&id,&endpoints,host.pin()?).await?;
+                                Ok::<_,anyhow::Error>((session::prepare(link).await?,endpoint))
+                            });tokio::pin!(connecting);
+                            loop{tokio::select!{
+                                result=&mut connecting=>break result.map_err(|_| anyhow::anyhow!("The connection timed out. Check the address and try again."))??,
+                                _=tokio::time::sleep(Duration::from_millis(50))=>{if cancel_connect.load(Ordering::Acquire){return Ok(());}}
+                            }}
+                        };
                         host.last_worked = Some(endpoint);
+                        let prepared = link;
                         let device = Device::new()?;
                         let renderer = render::Renderer::new(HWND(hwnd as *mut _), device.clone())?;
                         let counts = Rc::new(RefCell::new(Counts {
@@ -802,13 +1088,14 @@ impl App {
                         let viewport = crate::interaction::viewport(initial.size, initial.dpi);
                         let options = session::Options {
                             source,
+                            initial_messages: prepared.messages,
                             width: viewport.width,
                             height: viewport.height,
                             scale: viewport.scale.unwrap_or(1.),
                             ..Default::default()
                         };
                         session::run_interactive(
-                            link,
+                            prepared.link,
                             &mut host,
                             Some(&store),
                             options,
@@ -823,18 +1110,39 @@ impl App {
                     })
                 },
             ));
+            let pairing_needed = matches!(&result, Ok(Err(e)) if e.is::<session::PairingNeeded>());
             let reason = match result {
                 Ok(Ok(())) => "Disconnected".into(),
                 Ok(Err(e)) => format!("{e:#}"),
                 Err(_) => "Session worker panicked; see viewer.log".into(),
             };
             tracing::info!("session ended: {reason}");
-            notify.send(UiEvent::Ended(generation, reason));
+            notify.send(UiEvent::Ended(generation, reason, pairing_needed));
         }));
         Ok(())
     }
-    fn fullscreen(&self) -> Result<()> {
+    fn fullscreen(&mut self) -> Result<()> {
         unsafe {
+            if let Some(r) = self.fullscreen_restore.take() {
+                effects::style(
+                    self.hwnd,
+                    (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
+                );
+                effects::position(
+                    self.hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_FRAMECHANGED | SWP_NOZORDER,
+                )?;
+                self.layout()?;
+                return Ok(());
+            }
+            let mut previous = RECT::default();
+            GetWindowRect(self.hwnd, &mut previous)?;
+            self.fullscreen_restore = Some(previous);
             let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -844,8 +1152,11 @@ impl App {
                 GetMonitorInfoW(monitor, &mut info).as_bool(),
                 "monitor info"
             );
-            SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
-            SetWindowPos(
+            effects::style(
+                self.hwnd,
+                (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
+            );
+            effects::position(
                 self.hwnd,
                 None,
                 info.rcMonitor.left,
@@ -854,24 +1165,32 @@ impl App {
                 info.rcMonitor.bottom - info.rcMonitor.top,
                 SWP_FRAMECHANGED | SWP_NOZORDER,
             )?;
+            self.layout()?;
             Ok(())
         }
     }
     fn menus(&mut self) -> Result<()> {
         unsafe {
-            let old = GetMenu(self.hwnd);
+            let old = self.menu_bar;
             let bar = CreateMenu()?;
             let connection = CreatePopupMenu()?;
+            append(connection, CONNECT_WINDOW, "Connect to a Device…\tCtrl+K")?;
             append(connection, DISCONNECT, "Disconnect")?;
             append(connection, CAD, "Ctrl+Alt+Del")?;
             append(connection, SEND_KEYS, "Send keys…")?;
             self.keys_menu = CreatePopupMenu()?;
-            append(self.keys_menu, MAC, "Mac shortcuts")?;
-            append(self.keys_menu, EXACT, "Exact keys")?;
+            append(self.keys_menu, MAC, "Shortcuts")?;
+            append(self.keys_menu, EXACT, "Exact")?;
             self.view_menu = CreatePopupMenu()?;
             append(self.view_menu, FIT, "Fit")?;
             append(self.view_menu, ONE, "1:1")?;
             append(self.view_menu, STATS, "Show stats")?;
+            append(
+                self.view_menu,
+                CAPTURE,
+                "Capture keyboard (Ctrl+left-Alt releases)",
+            )?;
+            append(self.view_menu, FULLSCREEN, "Full screen")?;
             self.source_menu = CreatePopupMenu()?;
             append(self.source_menu, SOURCE, "Desktop")?;
             for (m, label) in [
@@ -882,10 +1201,12 @@ impl App {
             ] {
                 AppendMenuW(bar, MF_POPUP, m.0 as usize, PCWSTR(wide(label).as_ptr()))?;
             }
-            SetMenu(self.hwnd, Some(bar))?;
+            effects::set_menu(self.hwnd, None)?;
+            self.menu_bar = bar;
             if !old.is_invalid() {
                 DestroyMenu(old)?;
             }
+            self.catalog(serde_json::Value::Null)?;
             self.menu_checks();
             Ok(())
         }
@@ -924,46 +1245,240 @@ impl App {
                     })
                 .0,
             );
-            let _ = DrawMenuBar(self.hwnd);
+            let _ = CheckMenuRadioItem(
+                self.source_menu,
+                FIT as u32,
+                ONE as u32,
+                if fit { FIT } else { ONE } as u32,
+                MF_BYCOMMAND.0,
+            );
+            CheckMenuItem(
+                self.source_menu,
+                STATS as u32,
+                (MF_BYCOMMAND
+                    | if self.show_stats {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    })
+                .0,
+            );
         }
     }
     fn title(&self) {
-        if let Some(h) = &self.host {
-            let decoder = self.stats["decoder"].as_str().unwrap_or("connecting");
-            let fps = self.stats["fps_presented"].as_f64().unwrap_or(0.);
-            let state = if self.capture.load(Ordering::Acquire) {
-                "Captured — Ctrl+Alt releases"
-            } else {
-                "Capture released — focus or click the stream to capture"
-            };
-            let extra = if self.show_stats {
-                format!(
-                    " — decode {:0.2}/{:0.2} ms p50/p95",
-                    self.stats["decode_ms_p50"].as_f64().unwrap_or(0.),
-                    self.stats["decode_ms_p95"].as_f64().unwrap_or(0.)
-                )
-            } else {
-                String::new()
-            };
-            set_text(
-                self.hwnd,
-                &format!(
-                    "Sill Viewer — {} — {} — {} ({}) — {:0.1} fps — Keys: {} ({:?}) — {}{}",
-                    h.name,
-                    self.source,
-                    decoder,
-                    if decoder == "d3d11va" { "hw" } else { "sw" },
-                    fps,
-                    mode_name(h.key_mode),
-                    h.os,
-                    state,
-                    extra
-                ),
-            );
+        let name = self
+            .host
+            .as_ref()
+            .map(|h| h.name.as_str())
+            .unwrap_or("Connect");
+        let title = if self.show_stats && self.host.is_some() {
+            format!(
+                "{} — {:.1} fps — {} — decode {:.2}/{:.2} ms p50/p95 — keyboard {}",
+                name,
+                self.stats["fps_presented"].as_f64().unwrap_or(0.),
+                self.stats["decoder"].as_str().unwrap_or("connecting"),
+                self.stats["decode_ms_p50"].as_f64().unwrap_or(0.),
+                self.stats["decode_ms_p95"].as_f64().unwrap_or(0.),
+                if self.capture.load(Ordering::Acquire) {
+                    "captured"
+                } else {
+                    "released"
+                }
+            )
         } else {
-            set_text(self.hwnd, "Sill Viewer — Hosts");
+            name.into()
+        };
+        set_text(self.hwnd, &title);
+        if let Some(capture) = self.toolbar.get(3) {
+            set_text(
+                *capture,
+                if self.capture.load(Ordering::Acquire) {
+                    "Release keyboard (Ctrl+left-Alt releases)"
+                } else {
+                    "Capture keyboard (Ctrl+left-Alt releases)"
+                },
+            );
+        }
+        for h in &self.toolbar {
+            unsafe {
+                let _ = InvalidateRect(Some(*h), None, false);
+            }
+        }
+        if let Some(rtt) = self.toolbar.get(5) {
+            let ms = self.stats["rtt_ms"].as_i64().unwrap_or(-1);
+            set_text(
+                *rtt,
+                &if ms >= 0 {
+                    format!("Round-trip latency: {ms} ms")
+                } else {
+                    "Round-trip latency unknown".into()
+                },
+            );
         }
     }
+    fn make_toolbar(&mut self) -> Result<()> {
+        for h in std::mem::take(&mut self.toolbar) {
+            unsafe {
+                let _ = effects::destroy(h);
+            }
+        }
+        unsafe {
+            if !self.toolbar_panel.is_invalid() {
+                let _ = effects::destroy(self.toolbar_panel);
+            }
+            if !self.tooltip.is_invalid() {
+                let _ = effects::destroy(self.tooltip);
+            }
+        }
+        let old_names = std::mem::take(&mut self.tooltip_names);
+        effects::defer(move || drop(old_names));
+        let surface = ui::Surface {
+            parent: self.hwnd,
+            theme: ui::Theme::new(true, self.theme.dpi),
+            always_dark: true,
+            toolbar: true,
+            grid: false,
+            placements: vec![],
+        };
+        self.toolbar_panel = unsafe {
+            ui::create_surface(
+                surface,
+                WS_EX_NOACTIVATE,
+                w!("SillSurface"),
+                w!("Stream controls"),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                0,
+                0,
+                1,
+                1,
+                Some(self.hwnd),
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+            )?
+        };
+        self.tooltip = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                TOOLTIPS_CLASSW,
+                None,
+                WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP),
+                0,
+                0,
+                0,
+                0,
+                Some(self.hwnd),
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?
+        };
+        for (label, id) in [
+            ("Source ▾", SOURCE_PICKER),
+            ("Shortcuts", MAC),
+            ("Exact", EXACT),
+            ("Capture keyboard (Ctrl+left-Alt releases)", CAPTURE),
+            ("Full screen", FULLSCREEN),
+            ("Round-trip latency", 0),
+            ("Disconnect", DISCONNECT),
+        ] {
+            let h = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    w!("BUTTON"),
+                    PCWSTR(wide(label).as_ptr()),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                    0,
+                    0,
+                    1,
+                    1,
+                    Some(self.toolbar_panel),
+                    Some(HMENU(id as *mut _)),
+                    Some(GetModuleHandleW(None)?.into()),
+                    None,
+                )?
+            };
+            unsafe {
+                let _ = SetWindowSubclass(h, Some(ui::toolbar_button), 1, self.hwnd.0 as usize);
+                // The common control owns a copy of the text after TTM_ADDTOOLW.
+                self.tooltip_names.push(wide(label));
+                let name = self.tooltip_names.last_mut().unwrap();
+                let tool = TTTOOLINFOW {
+                    cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+                    uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+                    hwnd: self.toolbar_panel,
+                    uId: h.0 as usize,
+                    lpszText: windows::core::PWSTR(name.as_mut_ptr()),
+                    ..Default::default()
+                };
+                ensure!(
+                    smsg(
+                        self.tooltip,
+                        TTM_ADDTOOLW,
+                        WPARAM(0),
+                        LPARAM((&tool as *const TTTOOLINFOW) as isize),
+                    )
+                    .0 != 0,
+                    "register toolbar tooltip"
+                );
+            }
+            self.toolbar.push(h);
+        }
+        self.toolbar_seen = Instant::now();
+        self.toolbar_visible = true;
+        self.toolbar_visible = false;
+        self.layout_toolbar(false)
+    }
+
+    fn show_toolbar(&mut self, visible: bool) -> Result<()> {
+        if visible != self.toolbar_visible {
+            self.toolbar_visible = visible;
+            unsafe {
+                let _ = effects::show(
+                    self.toolbar_panel,
+                    if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn layout_toolbar(&self, visible: bool) -> Result<()> {
+        if self.toolbar_panel.is_invalid() {
+            return Ok(());
+        }
+        let mut r = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut r)?;
+        }
+        let d = |n| self.theme.d(n);
+        let widths = [78, 78, 56, 28, 28, 74, 28];
+        let total = d(428.);
+        let mut x = d(12.);
+        unsafe {
+            effects::move_window(
+                self.toolbar_panel,
+                (r.right - total) / 2,
+                d(8.),
+                total,
+                d(44.),
+                true,
+            )?;
+            let region = CreateRoundRectRgn(0, 0, total + 1, d(44.) + 1, d(44.), d(44.));
+            if SetWindowRgn(self.toolbar_panel, Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+            }
+            for (i, (h, width)) in self.toolbar.iter().zip(widths).enumerate() {
+                effects::move_window(*h, x, d(8.), d(width as f64), d(28.), true)?;
+                x += d(width as f64 + if i == 0 { 14. } else { 4. });
+            }
+            let _ = effects::show(
+                self.toolbar_panel,
+                if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+            );
+        }
+        Ok(())
+    }
+
     fn release(&mut self) {
         self.capture_on_frame = false;
         self.capture.store(false, Ordering::Release);
@@ -987,7 +1502,7 @@ impl App {
         }
         self.buttons = 0;
         unsafe {
-            let _ = ReleaseCapture();
+            let _ = effects::release_capture();
         }
         self.title();
     }
@@ -998,10 +1513,24 @@ impl App {
             && !self.closing
             && self.dialog.is_none()
         {
-            unsafe {
-                let _ = SetFocus(Some(self.hwnd));
-                ensure!(GetFocus() == self.hwnd, "could not focus stream for input");
-            }
+            let hwnd = self.hwnd;
+            effects::defer(move || unsafe {
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
+                let _ = PostMessageW(Some(hwnd), CAPTURE_READY, WPARAM(0), LPARAM(0));
+            });
+        }
+        Ok(())
+    }
+    fn capture_ready(&mut self) -> Result<()> {
+        if self.commands.is_some()
+            && self.frame != [0, 0]
+            && !self.closing
+            && self.dialog.is_none()
+            && unsafe { GetForegroundWindow() } == self.hwnd
+            && unsafe { GetFocus() } == self.hwnd
+            && !self.capture.load(Ordering::Acquire)
+        {
             ensure!(
                 self.hook.as_ref().is_some_and(|h| h.active()),
                 "keyboard hook unavailable"
@@ -1054,106 +1583,279 @@ impl App {
             }
         }
     }
-    fn open_dialog(&mut self, pair: Option<Endpoint>) -> Result<()> {
+    fn open_add(&mut self, endpoint: Option<Endpoint>) -> Result<()> {
+        self.make_dialog(endpoint, true)
+    }
+    fn open_dialog(&mut self, endpoint: Option<Endpoint>) -> Result<()> {
+        self.make_dialog(endpoint, false)
+    }
+    fn make_dialog(&mut self, endpoint: Option<Endpoint>, adding: bool) -> Result<()> {
         if let Some(d) = &self.dialog {
             unsafe {
-                let _ = SetForegroundWindow(d.hwnd);
+                let _ = effects::foreground(d.hwnd);
             }
             return Ok(());
         }
         self.release();
         self.dialog_id += 1;
-        let title = if pair.is_some() {
-            "Pair host — 12-digit code"
-        } else {
-            "Send keys — e.g. ctrl+shift+escape"
+        let dark = self.is_stream || ui::system_dark();
+        let dpi = self.theme.dpi;
+        let surface = ui::Surface {
+            parent: self.hwnd,
+            theme: ui::Theme::new(dark, dpi),
+            always_dark: self.is_stream,
+            toolbar: false,
+            grid: false,
+            placements: vec![],
         };
+        let px = |n| crate::design::px(n as f64, dpi);
+        let title = if adding { "Add a device" } else { "Send keys" };
+        let mut frame = ui::rect(0, 0, px(420), px(if adding { 336 } else { 188 }));
+        unsafe {
+            AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                false,
+                WS_EX_DLGMODALFRAME,
+                dpi,
+            )?;
+        }
+        let client_width = 420 - (frame.right - frame.left - px(420)) * 96 / dpi as i32;
+        // The 420-DIP frame includes native chrome; keep 24-DIP padding within its client area.
+        let mut owner = RECT::default();
+        unsafe {
+            GetWindowRect(self.hwnd, &mut owner)?;
+        }
         let hwnd = unsafe {
-            CreateWindowExW(
+            ui::create_surface(
+                surface,
                 WS_EX_DLGMODALFRAME,
                 w!("SillViewerDialog"),
                 PCWSTR(wide(title).as_ptr()),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                460,
-                210,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+                (owner.left + owner.right - px(420)) / 2,
+                (owner.top + owner.bottom - (frame.bottom - frame.top)) / 2,
+                px(420),
+                frame.bottom - frame.top,
                 Some(self.hwnd),
                 None,
                 Some(GetModuleHandleW(None)?.into()),
-                Some(self.hwnd.0.cast()),
             )?
         };
-        let control = |class, label: &str, id, style, y, height| unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                class,
-                PCWSTR(wide(label).as_ptr()),
-                WS_CHILD | WS_VISIBLE | style,
-                12,
-                y,
-                420,
-                height,
-                Some(hwnd),
-                Some(HMENU(id as *mut _)),
-                Some(GetModuleHandleW(None)?.into()),
-                None,
-            )
+        let cleanup = ui::UnfinishedWindow(hwnd);
+        ui::chrome(hwnd, dark);
+        let control = |class: PCWSTR,
+                       label: &str,
+                       id: usize,
+                       style: WINDOW_STYLE,
+                       x,
+                       y,
+                       width,
+                       height|
+         -> Result<HWND> {
+            let width = if width == 372 {
+                client_width - 48
+            } else if width == 352 {
+                client_width - 68
+            } else {
+                width
+            };
+            let x = if x == 300 {
+                client_width - 120
+            } else if x == 292 {
+                client_width - 128
+            } else {
+                x
+            };
+            let child = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class,
+                    PCWSTR(wide(label).as_ptr()),
+                    WS_CHILD | WS_VISIBLE | style,
+                    px(x),
+                    px(y),
+                    px(width),
+                    px(height),
+                    Some(hwnd),
+                    Some(HMENU(id as *mut _)),
+                    Some(GetModuleHandleW(None)?.into()),
+                    None,
+                )?
+            };
+            if unsafe { class.to_string() }.is_ok_and(|name| name == "BUTTON") {
+                unsafe {
+                    let _ = SetWindowSubclass(child, Some(ui::single_click_button), 2, 0);
+                }
+            }
+            ui::with_surface(hwnd, |s| {
+                s.placements
+                    .push((child, ui::RectPlacement(x, y, width, height)))
+            });
+            Ok(child)
         };
+        let title_control = control(w!("STATIC"), title, 309, WINDOW_STYLE(0), 24, 20, 372, 26)?;
+        let field = WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        let address = if adding {
+            control(
+                w!("STATIC"),
+                "Enter the address of a computer running Sill.",
+                310,
+                WINDOW_STYLE(0),
+                24,
+                44,
+                372,
+                22,
+            )?;
+            control(
+                w!("STATIC"),
+                "Address",
+                313,
+                WINDOW_STYLE(0),
+                24,
+                76,
+                372,
+                20,
+            )?;
+            let h = control(
+                w!("EDIT"),
+                &endpoint
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                303,
+                field,
+                34,
+                106,
+                352,
+                20,
+            )?;
+            unsafe {
+                smsg(
+                    h,
+                    EM_SETCUEBANNER,
+                    WPARAM(1),
+                    LPARAM(w!("192.168.1.20 or a sill: link").0 as isize),
+                );
+            }
+            Some(h)
+        } else {
+            None
+        };
+        let address_error = control(w!("STATIC"), "", 306, WINDOW_STYLE(0), 24, 136, 372, 30)?;
+        if adding {
+            control(
+                w!("STATIC"),
+                "Pairing code",
+                314,
+                WINDOW_STYLE(0),
+                24,
+                140,
+                260,
+                20,
+            )?;
+            control(
+                w!("STATIC"),
+                "Optional",
+                311,
+                WINDOW_STYLE(SS_RIGHT as u32),
+                300,
+                140,
+                96,
+                20,
+            )?;
+        }
         let edit = control(
             w!("EDIT"),
             "",
             302,
-            WS_BORDER
-                | WS_TABSTOP
-                | WINDOW_STYLE(ES_AUTOHSCROLL as u32)
-                | if pair.is_some() {
-                    WINDOW_STYLE(ES_NUMBER as u32)
-                } else {
-                    WINDOW_STYLE(0)
-                },
-            14,
-            28,
+            field,
+            34,
+            if adding { 172 } else { 66 },
+            352,
+            20,
         )?;
-        let status = control(
-            w!("STATIC"),
-            if pair.is_some() {
-                "Enter the code shown on the host."
-            } else {
-                "Physical Windows modifier names use the active key map."
-            },
-            0,
-            WINDOW_STYLE(0),
-            50,
-            48,
-        )?;
-        let _ = control(
-            w!("BUTTON"),
-            "OK",
-            DIALOG_OK,
-            WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-            105,
-            28,
-        )?;
-        if pair.is_some() {
+        if adding {
             unsafe {
-                smsg(edit, EM_SETLIMITTEXT, WPARAM(12), LPARAM(0));
+                smsg(edit, EM_SETLIMITTEXT, WPARAM(64), LPARAM(0));
+                smsg(
+                    edit,
+                    EM_SETCUEBANNER,
+                    WPARAM(1),
+                    LPARAM(w!("123 456 789 012").0 as isize),
+                );
             }
         }
+        let status = control(
+            w!("STATIC"),
+            "",
+            305,
+            WINDOW_STYLE(0),
+            24,
+            if adding { 202 } else { 98 },
+            372,
+            32,
+        )?;
+        if adding {
+            control(
+                w!("STATIC"),
+                "Only needed the first time. Sill on the other computer shows it when you pair a new device.",
+                312,
+                WINDOW_STYLE(0),
+                24,
+                206,
+                372,
+                38,
+            )?;
+        }
+        let button = WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32);
+        let y = if adding { 260 } else { 138 };
+        control(w!("BUTTON"), "Cancel", DIALOG_CANCEL, button, 24, y, 92, 32)?;
+        let connect = control(
+            w!("BUTTON"),
+            if adding { "Connect" } else { "Send" },
+            DIALOG_OK,
+            button,
+            292,
+            y,
+            104,
+            32,
+        )?;
+        ui::with_surface(hwnd, |s| s.layout());
+        unsafe {
+            let _ = effects::show(address_error, SW_HIDE);
+            let _ = effects::show(status, SW_HIDE);
+        }
+
+        unsafe {
+            let _ = effects::enable(
+                connect,
+                !adding || address.is_some_and(|h| !text(h).trim().is_empty()),
+            );
+        }
+        std::mem::forget(cleanup);
         self.dialog = Some(Dialog {
             hwnd,
             edit,
             status,
-            pair,
+            address,
+            connect,
             busy: false,
             id: self.dialog_id,
+            address_error,
+            title: title_control,
         });
         unsafe {
-            let _ = EnableWindow(self.hwnd, false);
-            let _ = SetFocus(Some(edit));
+            effects::defer(move || {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            });
+            let _ = effects::enable(self.hwnd, false);
+            let _ = effects::focus(Some(address.unwrap_or(edit)));
         }
         Ok(())
     }
+
     fn dialog_ok(&mut self) -> Result<()> {
         let Some(dialog) = &mut self.dialog else {
             return Ok(());
@@ -1162,35 +1864,105 @@ impl App {
             return Ok(());
         }
         let value = text(dialog.edit);
-        if let Some(endpoint) = dialog.pair.clone() {
-            if value.len() != 12 || !value.bytes().all(|b| b.is_ascii_digit()) {
-                set_text(dialog.status, "Enter exactly 12 digits.");
+        if let Some(address) = dialog.address {
+            let action = crate::address::action(&text(address), &value);
+            if let crate::address::Action::Invalid(message) = action {
+                set_text(dialog.address_error, "");
+                set_text(dialog.status, "");
+                set_text(
+                    if text(address).trim().is_empty() {
+                        dialog.address_error
+                    } else {
+                        dialog.status
+                    },
+                    message,
+                );
+                unsafe {
+                    let _ = PostMessageW(Some(dialog.hwnd), WM_APP + 20, WPARAM(0), LPARAM(0));
+                }
                 return Ok(());
             }
             dialog.busy = true;
-            set_text(dialog.status, "Pairing…");
+            unsafe {
+                let _ = effects::enable(dialog.edit, false);
+                let _ = effects::enable(address, false);
+            }
+            set_text(dialog.address_error, "");
+            set_text(dialog.status, "");
+            set_text(dialog.connect, "Connecting…");
+            unsafe {
+                let _ = PostMessageW(Some(dialog.hwnd), WM_APP + 20, WPARAM(0), LPARAM(0));
+            }
+            unsafe {
+                let _ = effects::enable(dialog.connect, false);
+            }
             let directory = self.directory.clone();
             let notify = self.notify.clone();
-            let id = dialog.id;
+            let serial = dialog.id;
+            let found = self.found.clone();
             std::thread::spawn(move || {
-                let result = (|| -> Result<SavedHost> {
+                let result = (|| -> Result<(SavedHost, LiveLink)> {
                     let id = identity::load(&directory)?;
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?
-                        .block_on(crate::pair::by_code(
-                            &id,
-                            &endpoint,
-                            &value,
-                            &HostStore::new(&directory),
-                        ))
+                    let store = HostStore::new(&directory);
+                    network_runtime().block_on(async {
+                        tokio::time::timeout(Duration::from_secs(20), async {
+                            let mut host = match action {
+                                crate::address::Action::Link(raw) => {
+                                    crate::pair::by_link(&id, &raw, &store).await?
+                                }
+                                crate::address::Action::Pair { address, code } => {
+                                    crate::pair::by_code(
+                                        &id,
+                                        &Endpoint::parse(&address)?,
+                                        &code,
+                                        &store,
+                                    )
+                                    .await?
+                                }
+                                crate::address::Action::Connect(address) => {
+                                    match store.resolve_discovered(&address, &found) {
+                                        Ok(host) => host,
+                                        Err(_) => {
+                                            // Ambiguous saved selectors must never become unpinned connections.
+                                            let endpoint = Endpoint::parse(&address)?;
+                                            let saved = store.load()?;
+                                            ensure!(
+                                                !saved.iter().any(|h| h
+                                                    .name
+                                                    .eq_ignore_ascii_case(&address)
+                                                    || h.id.starts_with(&address)
+                                                    || h.endpoints().contains(&endpoint)),
+                                                "Address matches more than one saved host"
+                                            );
+                                            let (host, link) =
+                                                crate::pair::plain(&id, &endpoint, &store).await?;
+                                            return Ok((host, session::prepare(link).await?));
+                                        }
+                                    }
+                                }
+                                crate::address::Action::Invalid(_) => unreachable!(),
+                            };
+                            let (link, endpoint) =
+                                session::connect(&id, &host.endpoints(), host.pin()?).await?;
+                            host.last_worked = Some(endpoint);
+                            Ok((host, session::prepare(link).await?))
+                        })
+                        .await
+                        .map_err(|_| {
+                            anyhow::anyhow!(
+                                "The connection timed out. Check the address and try again."
+                            )
+                        })?
+                    })
                 })();
-                notify.send(UiEvent::Paired(id, result.map_err(|e| format!("{e:#}"))));
+                notify.send(UiEvent::Paired(
+                    serial,
+                    result.map(Box::new).map_err(|e| format!("{e:#}")),
+                ));
             });
         } else {
             let h = self.host.as_ref().context("not connected")?;
-            let events = input::chord(&value, h.os, h.key_mode)?;
-            self.events(events);
+            self.events(input::chord(&value, h.os, h.key_mode)?);
             self.close_dialog();
         }
         Ok(())
@@ -1198,26 +1970,77 @@ impl App {
     fn close_dialog(&mut self) {
         if let Some(d) = self.dialog.take() {
             unsafe {
-                let _ = EnableWindow(self.hwnd, true);
-                let _ = DestroyWindow(d.hwnd);
+                let _ = effects::enable(self.hwnd, true);
+                let _ = effects::destroy(d.hwnd);
             }
         }
     }
     fn store_busy(&mut self, busy: bool) {
         self.store_busy = busy;
+        unsafe {
+            let _ = effects::enable(self.manual, !busy);
+        }
         for i in [2, 3, 4] {
             if let Some(hwnd) = self.children.get(i) {
                 unsafe {
-                    let _ = EnableWindow(*hwnd, !busy);
+                    let _ = effects::enable(*hwnd, !busy);
                 }
             }
         }
     }
     fn command(&mut self, id: usize, notification: usize) -> Result<()> {
-        if self.store_busy && matches!(id, CONNECT | REMOVE | HOST_KEYS | LIST) {
+        // Menu/driver commands use zero too; owner-drawn buttons must never act on BN_DOUBLECLICKED.
+        if notification != BN_CLICKED as usize && !matches!(id, LIST | 302 | 303) {
+            return Ok(());
+        }
+        if self.store_busy
+            && (id >= TILE_BASE
+                || matches!(
+                    id,
+                    CONNECT | REMOVE | HOST_KEYS | HOST_SHORTCUTS | HOST_EXACT | LIST | MANUAL
+                ))
+        {
             return Ok(());
         }
         match id {
+            id if id >= TILE_BASE && id < TILE_BASE + self.tiles.len() => {
+                self.select_tile(id - TILE_BASE, false)?;
+                self.connect_selected()?;
+            }
+            CONNECT_WINDOW => {
+                let hwnd = self.hwnd;
+                effects::defer(move || {
+                    if !crate::instance::focus() {
+                        if let Err(e) = crate::instance::launch_viewer() {
+                            error(hwnd, &format!("{e:#}"));
+                        }
+                    }
+                });
+            }
+            MANUAL => self.open_add(None)?,
+            SOURCE_PICKER => {
+                self.release();
+                self.menu_open = true;
+                let hwnd = self.hwnd;
+                let menu = self.source_menu;
+                effects::defer(move || popup(hwnd, menu, None));
+            }
+            RECONNECT => {
+                if let Some(host) = self.host.clone() {
+                    self.start(host)?;
+                }
+            }
+            CLOSE => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            FULLSCREEN => self.fullscreen()?,
+            CAPTURE => {
+                if self.capture.load(Ordering::Acquire) {
+                    self.release();
+                } else {
+                    self.recapture()?;
+                }
+            }
             CONNECT => self.connect_selected()?,
             LIST if notification == LBN_DBLCLK as usize => self.connect_selected()?,
             REMOVE => {
@@ -1235,22 +2058,23 @@ impl App {
                     ))
                 });
             }
-            HOST_KEYS => {
-                let id = self
+            HOST_KEYS | HOST_SHORTCUTS | HOST_EXACT => {
+                let host_id = self
                     .selected()
                     .and_then(|r| r.id.clone())
                     .context("Pair this host to save its key setting")?;
                 let mut h = self
                     .saved
                     .iter()
-                    .find(|h| h.id == id)
+                    .find(|h| h.id == host_id)
                     .cloned()
                     .context("saved host disappeared")?;
-                h.key_mode = if h.key_mode == KeyMode::Exact {
-                    KeyMode::MacShortcuts
-                } else {
-                    KeyMode::Exact
-                };
+                h.key_mode =
+                    if id == HOST_SHORTCUTS || (id == HOST_KEYS && h.key_mode == KeyMode::Exact) {
+                        KeyMode::MacShortcuts
+                    } else {
+                        KeyMode::Exact
+                    };
                 self.store_busy(true);
                 self.store_writing = true;
                 let store = self.store();
@@ -1302,8 +2126,77 @@ impl App {
                 self.menu_checks();
                 self.title();
             }
+            302 | 303
+                if notification == EN_SETFOCUS as usize
+                    || notification == EN_KILLFOCUS as usize =>
+            {
+                if let Some(d) = &self.dialog {
+                    unsafe {
+                        let _ = InvalidateRect(Some(d.hwnd), None, false);
+                    }
+                }
+            }
+            302 if notification == EN_CHANGE as usize => {
+                if let Some(d) = &self.dialog
+                    && d.address.is_some()
+                {
+                    if !d.busy {
+                        set_text(d.status, "");
+                        unsafe {
+                            let _ = PostMessageW(Some(d.hwnd), WM_APP + 20, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    let raw = text(d.edit);
+                    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+                    if digits.len() <= 12
+                        && raw
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || c.is_whitespace() || c == '-')
+                    {
+                        let grouped = digits
+                            .as_bytes()
+                            .chunks(3)
+                            .map(|c| std::str::from_utf8(c).unwrap())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if grouped != raw {
+                            set_text(d.edit, &grouped);
+                            unsafe {
+                                let edit = d.edit;
+                                effects::defer(move || {
+                                    smsg(
+                                        edit,
+                                        EM_SETSEL,
+                                        WPARAM(grouped.len()),
+                                        LPARAM(grouped.len() as isize),
+                                    );
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            303 if notification == EN_CHANGE as usize => {
+                if let Some(d) = &self.dialog {
+                    if !d.busy {
+                        set_text(d.address_error, "");
+                        unsafe {
+                            let _ = PostMessageW(Some(d.hwnd), WM_APP + 20, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    unsafe {
+                        let _ = effects::enable(
+                            d.connect,
+                            !d.busy && d.address.is_none_or(|h| !text(h).trim().is_empty()),
+                        );
+                    }
+                }
+            }
             DIALOG_OK => self.dialog_ok()?,
-            DIALOG_CANCEL => self.close_dialog(),
+            DIALOG_CANCEL => {
+                self.request_options = None;
+                self.close_dialog();
+            }
             SOURCE => {
                 self.source = "Desktop".into();
                 self.send(Command::Source(StreamSource::Desktop {}));
@@ -1349,6 +2242,20 @@ impl App {
         for (i, (_, title)) in self.sources.iter().enumerate() {
             append(self.source_menu, SOURCE + i + 1, &title.replace('&', "&&"))?;
         }
+        unsafe {
+            AppendMenuW(self.source_menu, MF_SEPARATOR, 0, None)?;
+        }
+        for (id, label) in [
+            (FIT, "Fit"),
+            (ONE, "1:1"),
+            (STATS, "Show stats"),
+            (SEND_KEYS, "Send keys…"),
+            (CAD, "Ctrl+Alt+Del"),
+            (CONNECT_WINDOW, "Connect to a Device…\tCtrl+K"),
+        ] {
+            append(self.source_menu, id, label)?;
+        }
+        self.menu_checks();
         Ok(())
     }
     fn drain(&mut self) -> Result<()> {
@@ -1364,31 +2271,27 @@ impl App {
                     if id == self.refresh_id && self.commands.is_none() && !self.closing =>
                 {
                     match result {
-                        Ok((saved, local)) => {
-                            if !self.store_writing && !self.lookup_pending {
+                        Ok(RefreshedHosts { saved, local, own }) => {
+                            if !self.store_writing && !self.lookup.pending() {
                                 self.store_busy(false);
                             }
-                            self.refreshed(saved, local)?;
+                            self.refreshed(saved, local, own)?;
                         }
                         Err(e) => {
-                            if !self.store_writing && !self.lookup_pending {
+                            if !self.store_writing && !self.lookup.pending() {
                                 self.store_busy(false);
                             }
                             set_text(self.status, &e);
                         }
                     }
                 }
-                UiEvent::Resolved(id, endpoint, result)
-                    if id == self.lookup_id
-                        && !self.closing
-                        && self.commands.is_none()
-                        && self.dialog.is_none() =>
-                {
-                    self.lookup_pending = false;
-                    self.store_busy(false);
-                    match result {
-                        Ok(host) => self.start(host)?,
-                        Err(_) => self.open_dialog(Some(endpoint))?,
+                UiEvent::Resolved(id, endpoint, result) if self.lookup.complete(id) => {
+                    self.store_busy(self.store_writing);
+                    if !self.closing && self.commands.is_none() && self.dialog.is_none() {
+                        match result {
+                            Ok(host) => self.start(host)?,
+                            Err(_) => self.open_add(Some(endpoint))?,
+                        }
                     }
                 }
                 UiEvent::Stored(result) => {
@@ -1402,28 +2305,83 @@ impl App {
                     if !self.closing && self.dialog.as_ref().is_some_and(|d| d.id == id) =>
                 {
                     match result {
-                        Ok(h) => {
-                            let connect = self.dialog.is_some();
+                        Ok(ready) => {
+                            let (h, link) = *ready;
                             self.close_dialog();
                             self.refresh()?;
-                            if connect {
-                                self.start(h)?;
-                            } else {
-                                set_text(self.status, &format!("Paired {}", h.name));
-                            }
+                            self.start_live(h, Some(link))?;
                         }
                         Err(e) => {
                             if let Some(d) = &mut self.dialog {
                                 d.busy = false;
-                                set_text(d.status, &e);
+                                set_text(d.connect, "Connect");
+                                set_text(d.address_error, "");
+                                set_text(d.status, "");
+                                let needs_code =
+                                    e.contains("pairing code") || e.contains("pairing secret");
+                                set_text(
+                                    if needs_code {
+                                        d.status
+                                    } else {
+                                        d.address_error
+                                    },
+                                    &e,
+                                );
+                                if e.contains("pairing code the first time") {
+                                    let address =
+                                        d.address.map(text).unwrap_or_else(|| "device".into());
+                                    let endpoint = Endpoint::parse(&address).ok();
+                                    let name = self
+                                        .saved
+                                        .iter()
+                                        .find(|h| {
+                                            h.name.eq_ignore_ascii_case(&address)
+                                                || endpoint
+                                                    .as_ref()
+                                                    .is_some_and(|e| h.endpoints().contains(e))
+                                        })
+                                        .map(|h| h.name.as_str())
+                                        .unwrap_or(&address);
+                                    set_text(d.hwnd, &format!("Pair with {name}"));
+                                    set_text(d.title, &format!("Pair with {name}"));
+                                    unsafe {
+                                        let _ = effects::enable(d.edit, true);
+                                        let _ = effects::focus(Some(d.edit));
+                                    }
+                                }
+                                unsafe {
+                                    let _ = effects::enable(d.connect, true);
+                                    let _ = effects::enable(d.edit, true);
+                                    if let Some(address) = d.address {
+                                        let _ = effects::enable(address, true);
+                                    }
+                                }
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        Some(d.hwnd),
+                                        WM_APP + 20,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
                             } else {
-                                error(self.hwnd, &e);
+                                let hwnd = self.hwnd;
+                                effects::defer(move || error(hwnd, &e));
                             }
                         }
                     }
                 }
                 UiEvent::Frame(g, size) if g == self.generation => {
+                    if self.frame == [0, 0] {
+                        self.toolbar_seen = Instant::now();
+                        self.show_toolbar(true)?;
+                    }
                     self.frame = size;
+                    for h in self.children.iter().skip(7) {
+                        unsafe {
+                            let _ = effects::show(*h, SW_HIDE);
+                        }
+                    }
                     self.update_cursor();
                     // Initial focus can arrive before the first decoded frame.
                     if self.capture_on_frame {
@@ -1468,10 +2426,12 @@ impl App {
                     }
                     Event::Stats(_) => {}
                 },
-                UiEvent::Ended(g, reason) if g == self.generation => {
+                UiEvent::Ended(g, reason, pairing_needed) if g == self.generation => {
                     self.release();
                     self.commands = None;
-                    self.host = None;
+
+                    self.layout_toolbar(false)?;
+                    self.frame = [0, 0];
                     self.close_dialog();
                     self.cursor = None;
                     self.cursor_shape = None;
@@ -1479,39 +2439,142 @@ impl App {
                     self.pending_catalog = None;
                     self.menu_exiting = false;
                     unsafe {
-                        let menu = GetMenu(self.hwnd);
-                        SetMenu(self.hwnd, None)?;
-                        if !menu.is_invalid() {
-                            DestroyMenu(menu)?;
-                        }
-                        SetWindowLongPtrW(
-                            self.hwnd,
-                            GWL_STYLE,
-                            (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize,
-                        );
-                        SetWindowPos(
-                            self.hwnd,
-                            None,
-                            0,
-                            0,
-                            900,
-                            600,
-                            SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED,
-                        )?;
-                        for c in &self.children {
-                            let _ = ShowWindow(*c, SW_SHOW);
+                        let _ = InvalidateRect(Some(self.hwnd), None, true);
+                    }
+                    self.show_ended(&if reason == "Disconnected" {
+                        format!(
+                            "Disconnected from {}.",
+                            self.host
+                                .as_ref()
+                                .map(|h| h.name.as_str())
+                                .unwrap_or("device")
+                        )
+                    } else {
+                        reason.clone()
+                    })?;
+                    if pairing_needed {
+                        let endpoint = self.host.as_ref().and_then(|h| {
+                            h.last_worked
+                                .clone()
+                                .or_else(|| h.endpoints().into_iter().next())
+                        });
+                        self.open_add(endpoint)?;
+                        if let Some(d) = &self.dialog {
+                            set_text(
+                                d.hwnd,
+                                &format!(
+                                    "Pair with {}",
+                                    self.host
+                                        .as_ref()
+                                        .map(|h| h.name.as_str())
+                                        .unwrap_or("device")
+                                ),
+                            );
+                            set_text(d.title, &text(d.hwnd));
+                            unsafe {
+                                let _ =
+                                    PostMessageW(Some(d.hwnd), WM_APP + 20, WPARAM(0), LPARAM(0));
+                            }
+                            set_text(
+                                d.status,
+                                "This device needs its pairing code the first time.",
+                            );
+                            unsafe {
+                                let _ = effects::focus(Some(d.edit));
+                            }
                         }
                     }
-                    set_text(self.status, &reason);
-                    self.title();
-                    self.layout()?;
-                    self.refresh()?;
                 }
                 _ => {}
             }
         }
+        if !self.is_stream
+            && !self.closing
+            && !self.store_busy
+            && !self.lookup.pending()
+            && self.dialog.is_none()
+            && let Some(mut options) = self.requests.pop()
+        {
+            let host = options.host.take();
+            self.request_options = Some(self.options.incoming(options));
+            if let Some(host) = host {
+                if let Err(e) = self.connect_requested(&host) {
+                    self.request_options = None;
+                    set_text(self.status, &format!("{e:#}"));
+                }
+            } else {
+                self.request_options = None;
+                self.refresh()?;
+            }
+        }
         Ok(())
     }
+    fn show_ended(&mut self, reason: &str) -> Result<()> {
+        while self.children.len() > 7 {
+            if let Some(h) = self.children.pop() {
+                unsafe {
+                    let _ = effects::destroy(h);
+                }
+            }
+        }
+        for c in &self.children {
+            unsafe {
+                let _ = effects::show(*c, SW_HIDE);
+            }
+        }
+        self.child(
+            w!("STATIC"),
+            "Connection ended",
+            WINDOW_STYLE(SS_CENTER as u32),
+            0,
+        )?;
+        self.child(w!("STATIC"), reason, WINDOW_STYLE(SS_CENTER as u32), 0)?;
+        self.child(w!("BUTTON"), "Reconnect", WS_TABSTOP, RECONNECT)?;
+        self.child(w!("BUTTON"), "Close", WS_TABSTOP, CLOSE)?;
+        self.update_theme()?;
+        self.layout_state()
+    }
+    fn layout_state(&self) -> Result<()> {
+        if self.children.len() < 11 {
+            return Ok(());
+        }
+        let mut r = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut r)?;
+        }
+        let d = |n| self.theme.d(n);
+        let x = (r.right - d(420.)) / 2;
+        let y = (r.bottom - d(180.)) / 2;
+        unsafe {
+            effects::move_window(self.children[7], x, y + d(60.), d(420.), d(28.), true)?;
+            effects::move_window(self.children[8], x, y + d(98.), d(420.), d(48.), true)?;
+            let ended = self.commands.is_none();
+            let _ = effects::show(self.children[8], if ended { SW_SHOW } else { SW_HIDE });
+            let _ = effects::show(self.children[10], if ended { SW_SHOW } else { SW_HIDE });
+            effects::move_window(
+                self.children[9],
+                if ended {
+                    r.right / 2 - d(106.)
+                } else {
+                    r.right / 2 - d(46.)
+                },
+                y + d(154.),
+                d(if ended { 104. } else { 92. }),
+                d(32.),
+                true,
+            )?;
+            effects::move_window(
+                self.children[10],
+                r.right / 2 + d(10.),
+                y + d(154.),
+                d(92.),
+                d(32.),
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
     fn mouse(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> Result<()> {
         if self.commands.is_none() {
             return Ok(());
@@ -1523,6 +2586,22 @@ impl App {
         if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
             unsafe {
                 let _ = ScreenToClient(self.hwnd, &mut point);
+            }
+        }
+        if self.toolbar_visible {
+            let mut r = RECT::default();
+            unsafe {
+                GetWindowRect(self.toolbar_panel, &mut r)?;
+            }
+            let mut screen = point;
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut screen);
+            }
+            if screen.x >= r.left && screen.x < r.right && screen.y >= r.top && screen.y < r.bottom
+            {
+                if self.buttons == 0 {
+                    return Ok(());
+                }
             }
         }
         let rect = self.rect();
@@ -1579,13 +2658,13 @@ impl App {
             unsafe {
                 // An in-picture press belongs to this stream for the entire
                 // drag. No DefWindowProc/menu activation may consume the click.
-                let _ = SetFocus(Some(self.hwnd));
-                SetCapture(self.hwnd);
+                let _ = effects::focus(Some(self.hwnd));
+                effects::capture(self.hwnd);
             }
         }
         if up && self.buttons == 0 {
             unsafe {
-                let _ = ReleaseCapture();
+                let _ = effects::release_capture();
             }
         }
         if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
@@ -1596,8 +2675,418 @@ impl App {
         // Middle/X buttons have no representation in the existing host protocol.
         Ok(())
     }
+    fn paint(&self, dc: HDC) -> Result<()> {
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut r);
+            let t = &self.theme;
+            let p = t.palette;
+            let d = |n| t.d(n);
+            ui::fill(dc, r, if self.is_stream { COLORREF(0) } else { p.bg });
+            if !self.is_stream {
+                t.text(
+                    dc,
+                    "Connect to a device",
+                    ui::rect(d(28.), d(24.), r.right - d(240.), d(32.)),
+                    22.,
+                    700,
+                    p.text,
+                    DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                if self.rows.is_empty() {
+                    let y = (r.bottom / 2 - d(54.)).max(d(108.));
+                    t.icon(
+                        dc,
+                        "\u{e975}",
+                        ui::rect(0, y, r.right, d(54.)),
+                        44.,
+                        p.accent,
+                    );
+                    t.text(
+                        dc,
+                        "No devices yet",
+                        ui::rect(0, y + d(66.), r.right, d(26.)),
+                        17.,
+                        600,
+                        p.text,
+                        DT_CENTER | DT_SINGLELINE,
+                    );
+                    t.text(dc,"Devices running Sill on this network show up here. To reach one over Tailscale or the internet, add it by address.",ui::rect((r.right-d(380.))/2,y+d(102.),d(380.),d(54.)),13.,400,p.muted,DT_CENTER|DT_WORDBREAK);
+                }
+            } else if self.frame == [0, 0] {
+                let y = (r.bottom - d(180.)) / 2;
+                let icon = if self.commands.is_some() {
+                    ui::glyph(crate::design::platform(
+                        self.host.as_ref().and_then(|h| h.platform_hint()),
+                        self.host.as_ref().map(|h| h.name.as_str()).unwrap_or(""),
+                    ))
+                } else {
+                    "\u{f384}"
+                };
+                t.icon(dc, icon, ui::rect(0, y, r.right, d(48.)), 40., p.muted);
+                if self.commands.is_some() {
+                    ui::spinner(
+                        dc,
+                        ui::rect(r.right / 2 - d(8.), y + d(105.), d(16.), d(16.)),
+                        p.muted,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    fn draw_item(&self, draw: &DRAWITEMSTRUCT) {
+        let t = &self.theme;
+        let p = t.palette;
+        let d = |n| t.d(n);
+        let id = draw.CtlID as usize;
+        let dc = draw.hDC;
+        let r = draw.rcItem;
+        if id >= TILE_BASE {
+            ui::fill(dc, r, p.bg);
+            let i = id - TILE_BASE;
+            let Some(row) = self.rows.get(i) else {
+                return;
+            };
+            let amount = self.hover.get(i).copied().unwrap_or(0.);
+            let focus = draw.itemState.0 & ODS_FOCUS.0 != 0;
+            let amount = if focus { 1. } else { amount };
+            ui::rounded(
+                dc,
+                r,
+                d(12.),
+                d(1.),
+                ui::mix(p.card, p.accent, 0.12 * amount),
+                ui::mix(p.stroke, p.accent, 0.55 * amount),
+            );
+            unsafe {
+                let saved = SaveDC(dc);
+                let clip = CreateRoundRectRgn(
+                    r.left + 1,
+                    r.top + 1,
+                    r.right - 1,
+                    r.bottom - 1,
+                    d(24.),
+                    d(24.),
+                );
+                SelectClipRgn(dc, Some(clip));
+                ui::fill(
+                    dc,
+                    ui::rect(r.left + 1, r.top + 1, r.right - r.left - 2, d(96.) - 1),
+                    ui::mix(p.band, p.accent, 0.12 * amount),
+                );
+                let _ = RestoreDC(dc, saved);
+                let _ = DeleteObject(clip.into());
+            }
+            let host = self.saved.iter().find(|h| Some(&h.id) == row.id.as_ref());
+            t.icon(
+                dc,
+                ui::glyph(crate::design::platform(
+                    host.and_then(|h| h.platform_hint()),
+                    &row.name,
+                )),
+                ui::rect(r.left, r.top, r.right - r.left, d(96.)),
+                30.,
+                ui::mix(p.card, p.text, 0.85),
+            );
+            t.text(
+                dc,
+                &row.name,
+                ui::rect(
+                    r.left + d(12.),
+                    r.top + d(108.),
+                    r.right - r.left - d(24.),
+                    d(20.),
+                ),
+                14.,
+                500,
+                p.text,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let state = crate::design::state_line(
+                row.nearby,
+                host.and_then(|h| h.last_connected),
+                sill_core::wire::now(),
+            );
+            let x = if row.nearby {
+                t.text(
+                    dc,
+                    "●",
+                    ui::rect(r.left + d(12.), r.top + d(134.), d(10.), d(14.)),
+                    7.,
+                    400,
+                    ui::rgb(0x64cd89),
+                    DT_SINGLELINE | DT_VCENTER,
+                );
+                d(22.)
+            } else {
+                d(12.)
+            };
+            t.text(
+                dc,
+                if row.nearby { "Nearby" } else { &state },
+                ui::rect(
+                    r.left + x,
+                    r.top + d(132.),
+                    r.right - r.left - x - d(12.),
+                    d(18.),
+                ),
+                12.,
+                400,
+                p.muted,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            return;
+        }
+        if self.toolbar.contains(&draw.hwndItem) {
+            let bg = ui::rgb(0x292c32);
+            ui::fill(dc, r, bg);
+            let selected = match id {
+                MAC => self
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| h.key_mode == KeyMode::MacShortcuts),
+                EXACT => self
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| h.key_mode == KeyMode::Exact),
+                CAPTURE => self.capture.load(Ordering::Acquire),
+                _ => false,
+            };
+            if id == MAC || id == EXACT || selected {
+                ui::rounded(
+                    dc,
+                    r,
+                    d(5.),
+                    d(1.),
+                    if selected {
+                        ui::mix(bg, p.accent, 0.35)
+                    } else {
+                        ui::rgb(0x3e4148)
+                    },
+                    bg,
+                );
+            }
+            match id {
+                CAPTURE => t.icon(
+                    dc,
+                    "\u{e765}",
+                    r,
+                    14.,
+                    if selected { p.accent } else { p.text },
+                ),
+                FULLSCREEN => t.icon(dc, "\u{e740}", r, 14., p.text),
+                DISCONNECT => t.icon(dc, "\u{e711}", r, 14., p.text),
+                0 => {
+                    use crate::design::RttColor::*;
+                    let color = match crate::design::rtt_color(self.stats["rtt_ms"].as_f64()) {
+                        Unknown => p.muted,
+                        Green => ui::rgb(0x64cd89),
+                        Amber => ui::rgb(0xe6b95c),
+                        Red => ui::rgb(0xf07178),
+                    };
+                    t.text(
+                        dc,
+                        "●",
+                        ui::rect(0, 0, d(14.), r.bottom),
+                        9.,
+                        400,
+                        color,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    let label = self.stats["rtt_ms"]
+                        .as_f64()
+                        .filter(|ms| *ms >= 0.)
+                        .map(|ms| format!("{ms:.0} ms"))
+                        .unwrap_or_else(|| "— ms".into());
+                    t.text(
+                        dc,
+                        &label,
+                        ui::rect(d(16.), 0, r.right - d(16.), r.bottom),
+                        12.,
+                        400,
+                        p.text,
+                        DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+                _ => t.text(
+                    dc,
+                    &text(draw.hwndItem),
+                    r,
+                    13.,
+                    400,
+                    if id == SOURCE_PICKER {
+                        p.accent
+                    } else {
+                        p.text
+                    },
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                ),
+            }
+        } else {
+            ui::fill(dc, r, if self.is_stream { COLORREF(0) } else { p.bg });
+            ui::button(
+                t,
+                draw,
+                &text(draw.hwndItem),
+                id == RECONNECT || draw.hwndItem == self.empty,
+                false,
+                None,
+            );
+        }
+    }
+    fn update_theme(&mut self) -> Result<()> {
+        let dark = self.is_stream || ui::system_dark();
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let old = std::mem::replace(&mut self.theme, ui::Theme::new(dark, dpi));
+        for (i, h) in self.children.iter().enumerate() {
+            unsafe {
+                smsg(
+                    *h,
+                    WM_SETFONT,
+                    WPARAM(if self.is_stream && i == 7 {
+                        self.theme.heading.0 as usize
+                    } else {
+                        self.theme.body.0 as usize
+                    }),
+                    LPARAM(1),
+                );
+            }
+        }
+        if !self.empty.is_invalid() {
+            unsafe {
+                smsg(
+                    self.empty,
+                    WM_SETFONT,
+                    WPARAM(self.theme.body.0 as usize),
+                    LPARAM(0),
+                );
+            }
+        }
+        for h in [self.grid, self.toolbar_panel] {
+            if !h.is_invalid() {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_SETTINGCHANGE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        if let Some(dialog) = &self.dialog {
+            unsafe {
+                let _ = PostMessageW(Some(dialog.hwnd), WM_SETTINGCHANGE, WPARAM(0), LPARAM(0));
+            }
+        }
+        effects::defer(move || drop(old));
+        ui::chrome(self.hwnd, dark);
+        self.layout()
+    }
+    fn select_tile(&mut self, index: usize, focus: bool) -> Result<()> {
+        if index >= self.rows.len() {
+            return Ok(());
+        }
+        unsafe {
+            smsg(self.list, LB_SETCURSEL, WPARAM(index), LPARAM(0));
+        }
+        let mut r = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut r)?;
+        }
+        let tile = crate::design::tile_rect(index, r.right, self.theme.dpi, self.scroll);
+        if tile.y < self.theme.d(100.) {
+            self.scroll -= (self.theme.d(100.) - tile.y).max(0);
+        } else if tile.y + tile.height > r.bottom - self.theme.d(12.) {
+            self.scroll += tile.y + tile.height - r.bottom + self.theme.d(12.);
+        }
+        self.layout()?;
+        if focus {
+            unsafe {
+                let _ = effects::focus(Some(self.tiles[index]));
+            }
+        }
+        Ok(())
+    }
     fn dispatch(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> Result<Option<LRESULT>> {
         match msg {
+            WM_DRAWITEM => {
+                self.draw_item(unsafe { &*(l.0 as *const DRAWITEMSTRUCT) });
+                return Ok(Some(LRESULT(1)));
+            }
+            WM_CONTEXTMENU if !self.is_stream => {
+                let target = HWND(w.0 as *mut _);
+                let Some(index) = self.tiles.iter().position(|h| *h == target) else {
+                    return Ok(Some(LRESULT(0)));
+                };
+                self.select_tile(index, false)?;
+                if self.selected().is_none() {
+                    return Ok(Some(LRESULT(0)));
+                }
+                let mut point = POINT {
+                    x: l.0 as i16 as i32,
+                    y: (l.0 >> 16) as i16 as i32,
+                };
+                unsafe {
+                    if crate::design::keyboard_context(point.x, point.y) {
+                        let mut r = RECT::default();
+                        GetWindowRect(target, &mut r)?;
+                        point = POINT {
+                            x: r.left,
+                            y: r.bottom,
+                        };
+                    }
+                    let cleanup = PopupMenu(CreatePopupMenu()?);
+                    let menu = cleanup.0;
+                    append(menu, CONNECT, "Connect")?;
+                    if let Some(host) = self
+                        .selected()
+                        .and_then(|r| self.saved.iter().find(|h| Some(&h.id) == r.id.as_ref()))
+                    {
+                        append(menu, REMOVE, "Forget")?;
+                        append(menu, HOST_SHORTCUTS, "Shortcuts")?;
+                        append(menu, HOST_EXACT, "Exact")?;
+                        let _ = CheckMenuRadioItem(
+                            menu,
+                            HOST_SHORTCUTS as u32,
+                            HOST_EXACT as u32,
+                            if host.key_mode == KeyMode::Exact {
+                                HOST_EXACT
+                            } else {
+                                HOST_SHORTCUTS
+                            } as u32,
+                            MF_BYCOMMAND.0,
+                        );
+                    }
+                    self.release();
+                    self.menu_open = true;
+                    let hwnd = self.hwnd;
+                    effects::defer(move || {
+                        popup(hwnd, cleanup.0, Some(point));
+                        drop(cleanup);
+                    });
+                }
+            }
+            WM_MOUSEWHEEL if !self.is_stream => {
+                self.scroll -= (w.0 >> 16) as i16 as i32 * self.theme.d(48.) / 120;
+                self.layout()?;
+            }
+            WM_VSCROLL if !self.is_stream => {
+                let mut info = SCROLLINFO {
+                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                    fMask: SIF_ALL,
+                    ..Default::default()
+                };
+                unsafe {
+                    let _ = GetScrollInfo(self.hwnd, SB_VERT, &mut info);
+                }
+                match w.0 as u16 as u32 {
+                    0 => self.scroll -= self.theme.d(32.),
+                    1 => self.scroll += self.theme.d(32.),
+                    2 => self.scroll -= info.nPage as i32,
+                    3 => self.scroll += info.nPage as i32,
+                    4 | 5 => self.scroll = info.nTrackPos,
+                    _ => {}
+                }
+                self.layout()?;
+            }
+            WM_SETTINGCHANGE => self.update_theme()?,
             INPUT_STATE_MESSAGE => {
                 return Ok(Some(LRESULT(
                     (self.frame != [0, 0]) as isize
@@ -1619,6 +3108,14 @@ impl App {
                 );
                 return Ok(None);
             }
+            CAPTURE_READY => self.capture_ready()?,
+            MENU_DONE => {
+                self.menu_open = false;
+                self.menu_exiting = true;
+                if w.0 != 0 && !self.closing {
+                    self.command(w.0, 0)?;
+                }
+            }
             WM_COMMAND => self.command(w.0 & 0xffff, (w.0 >> 16) & 0xffff)?,
             EVENT_MESSAGE => self.drain()?,
             WM_TIMER => {
@@ -1628,12 +3125,75 @@ impl App {
                             let _ = worker.join();
                         }
                         unsafe {
-                            DestroyWindow(self.hwnd)?;
+                            effects::destroy(self.hwnd)?;
                         }
                     }
                     return Ok(Some(LRESULT(0)));
                 }
                 self.drain()?;
+                let mut point = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut point);
+                    let _ = ScreenToClient(self.hwnd, &mut point);
+                }
+                if self.is_stream {
+                    let top = self.buttons == 0
+                        && unsafe { GetForegroundWindow() } == self.hwnd
+                        && point.y >= 0
+                        && point.y < self.theme.d(100.)
+                        && point.x >= 0
+                        && point.x < self.settings.lock().map(|s| s.size[0]).unwrap_or(0) as i32;
+                    if top || self.menu_open {
+                        self.toolbar_seen = Instant::now();
+                    }
+                    self.show_toolbar(crate::design::toolbar_visible(
+                        self.commands.is_some() && self.frame != [0, 0],
+                        ui::animations(),
+                        top,
+                        self.menu_open,
+                        self.toolbar_seen.elapsed().as_millis(),
+                    ))?;
+                    if self.commands.is_some() && self.frame == [0, 0] {
+                        unsafe {
+                            let _ = InvalidateRect(Some(self.hwnd), None, false);
+                        }
+                    }
+                } else {
+                    let mut r = RECT::default();
+                    unsafe {
+                        GetClientRect(self.hwnd, &mut r)?;
+                    }
+                    for (i, h) in self.tiles.iter().enumerate() {
+                        let tile =
+                            crate::design::tile_rect(i, r.right, self.theme.dpi, self.scroll);
+                        let hot = point.x >= tile.x
+                            && point.x < tile.x + tile.width
+                            && point.y >= tile.y.max(self.theme.d(100.))
+                            && point.y < tile.y + tile.height;
+                        let goal = if hot { 1. } else { 0. };
+                        let old = self.hover[i];
+                        self.hover[i] = if ui::animations() {
+                            old + (goal - old) * 0.4
+                        } else {
+                            goal
+                        };
+                        if (self.hover[i] - goal).abs() < 0.01 {
+                            self.hover[i] = goal;
+                        }
+                        if old != self.hover[i] {
+                            unsafe {
+                                let _ = InvalidateRect(Some(*h), None, false);
+                            }
+                        }
+                    }
+                }
+                if let Some(dialog) = &self.dialog
+                    && dialog.busy
+                {
+                    unsafe {
+                        let _ = InvalidateRect(Some(dialog.connect), None, false);
+                    }
+                }
                 if !self.menu_open {
                     self.menu_exiting = false;
                     if let Some(catalog) = self.pending_catalog.take() {
@@ -1666,11 +3226,22 @@ impl App {
                     }
                 }
             }
-            WM_SIZE => self.layout()?,
+            WM_SIZE => {
+                self.layout()?;
+                self.layout_state()?;
+            }
+            WM_GETMINMAXINFO => {
+                let info = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
+                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as i32;
+                info.ptMinTrackSize = POINT {
+                    x: (if self.is_stream { 700 } else { 520 }) * dpi / 96,
+                    y: (if self.is_stream { 420 } else { 380 }) * dpi / 96,
+                };
+            }
             WM_DPICHANGED => {
                 let r = unsafe { &*(l.0 as *const RECT) };
                 unsafe {
-                    SetWindowPos(
+                    effects::position(
                         self.hwnd,
                         None,
                         r.left,
@@ -1680,7 +3251,7 @@ impl App {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     )?;
                 }
-                self.layout()?;
+                self.update_theme()?;
             }
             WM_SETFOCUS => {
                 self.capture_on_frame = self.commands.is_some() && self.frame == [0, 0];
@@ -1800,17 +3371,50 @@ impl App {
                 }
                 return Ok(Some(LRESULT(1)));
             }
-            WM_PAINT if self.commands.is_some() => {
+            WM_CTLCOLORSTATIC => {
+                let p = self.theme.palette;
+                let dc = HDC(w.0 as *mut _);
                 unsafe {
-                    let _ = ValidateRect(Some(self.hwnd), None);
+                    SetTextColor(
+                        dc,
+                        if self.is_stream
+                            && self.children.get(7).is_some_and(|h| h.0 as isize == l.0)
+                        {
+                            p.text
+                        } else {
+                            p.muted
+                        },
+                    );
+                    SetBkColor(dc, if self.is_stream { COLORREF(0) } else { p.bg });
+                    return Ok(Some(LRESULT(if self.is_stream {
+                        GetStockObject(BLACK_BRUSH).0 as isize
+                    } else {
+                        self.theme.brush.0 as isize
+                    })));
                 }
-                if let Ok(mut s) = self.settings.lock() {
-                    s.repaint = true;
-                }
-                self.send(Command::Redraw);
             }
-            WM_ERASEBKGND if self.commands.is_some() => return Ok(Some(LRESULT(1))),
+            WM_PAINT => {
+                if self.is_stream && self.frame != [0, 0] && self.commands.is_some() {
+                    unsafe {
+                        let _ = ValidateRect(Some(self.hwnd), None);
+                    }
+                    if let Ok(mut s) = self.settings.lock() {
+                        s.repaint = true;
+                    }
+                    self.send(Command::Redraw);
+                } else {
+                    self.paint(HDC(w.0 as *mut _))?;
+                }
+            }
+            WM_ERASEBKGND => return Ok(Some(LRESULT(1))),
             WM_CLOSE => {
+                if self.menu_open {
+                    unsafe {
+                        let _ = EndMenu();
+                    }
+                }
+                self.requests.close();
+                self.save_frame();
                 self.closing = true;
                 self.cancel_connect.store(true, Ordering::Release);
                 self.release();
@@ -1820,7 +3424,7 @@ impl App {
                 // polls completion without joining a running thread on the UI thread.
                 if self.worker.is_none() {
                     unsafe {
-                        DestroyWindow(self.hwnd)?;
+                        effects::destroy(self.hwnd)?;
                     }
                 }
             }
@@ -1835,10 +3439,19 @@ impl App {
         Ok(Some(LRESULT(0)))
     }
 }
+impl Drop for App {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.menu_bar.is_invalid() {
+                let _ = DestroyMenu(self.menu_bar);
+            }
+        }
+    }
+}
 fn mode_name(mode: KeyMode) -> &'static str {
     match mode {
-        KeyMode::MacShortcuts => "Mac shortcuts",
-        KeyMode::Exact => "Exact keys",
+        KeyMode::MacShortcuts => "Shortcuts",
+        KeyMode::Exact => "Exact",
     }
 }
 fn append(menu: HMENU, id: usize, label: &str) -> Result<()> {
@@ -1846,6 +3459,44 @@ fn append(menu: HMENU, id: usize, label: &str) -> Result<()> {
         AppendMenuW(menu, MF_STRING, id, PCWSTR(wide(label).as_ptr()))?;
     }
     Ok(())
+}
+struct PopupMenu(HMENU);
+impl Drop for PopupMenu {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.0);
+        }
+    }
+}
+fn popup(hwnd: HWND, menu: HMENU, point: Option<POINT>) {
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        let point = point.unwrap_or_else(|| {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            p
+        });
+        let _ = SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            point.x,
+            point.y,
+            Some(0),
+            hwnd,
+            None,
+        )
+        .0 as usize;
+        let _ = PostMessageW(Some(hwnd), MENU_DONE, WPARAM(command), LPARAM(0));
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+    }
+}
+struct WindowState {
+    app: Box<RefCell<App>>,
+    inbox: Arc<crate::instance::Inbox<Options>>,
+    connect: bool,
 }
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
@@ -1855,18 +3506,50 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         return LRESULT(1);
     }
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<App>;
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
     if msg == WM_NCDESTROY {
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         }
     }
     if !ptr.is_null() {
+        let state = unsafe { &*ptr };
+        if msg == WM_COPYDATA {
+            if !state.connect || l.0 == 0 {
+                return LRESULT(0);
+            }
+            let data = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
+            if data.dwData != 1 || data.cbData > 65536 || data.lpData.is_null() {
+                return LRESULT(0);
+            }
+            let bytes = unsafe {
+                std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize)
+            };
+            return LRESULT(
+                serde_json::from_slice(bytes)
+                    .ok()
+                    .is_some_and(|options| state.inbox.accept(options)) as isize,
+            );
+        }
+        if msg == WM_DESTROY {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            return LRESULT(0);
+        }
+        // BeginPaint can synchronously send WM_ERASEBKGND; EndPaint also runs after dispatch's borrow.
+        let paint = (msg == WM_PAINT).then(|| ui::Paint::begin(hwnd));
+        let w = paint.as_ref().map_or(w, |p| WPARAM(p.dc.0 as usize));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // Win32 can synchronously reenter during layout/focus changes; never alias &mut App.
-            if let Ok(mut app) = unsafe { &*ptr }.try_borrow_mut() {
+            if let Ok(mut app) = state.app.try_borrow_mut() {
                 app.hwnd = hwnd;
                 app.dispatch(msg, w, l)
+            } else if msg == WM_CLOSE {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, w, l);
+                }
+                Ok(Some(LRESULT(0)))
             } else if matches!(
                 msg,
                 WM_LBUTTONDOWN
@@ -1882,6 +3565,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 Ok(None)
             }
         }));
+        drop(paint);
+        if state.app.try_borrow_mut().is_ok() {
+            effects::flush();
+        }
         match result {
             Ok(Ok(Some(r))) => return r,
             Ok(Err(e)) => {
@@ -1900,29 +3587,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
-unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if msg == WM_NCCREATE {
-        let c = unsafe { &*(l.0 as *const CREATESTRUCTW) };
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, c.lpCreateParams as isize);
-        }
-        return LRESULT(1);
-    }
-    let parent = HWND(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut _);
-    if msg == WM_COMMAND {
-        unsafe {
-            let _ = PostMessageW(Some(parent), WM_COMMAND, w, l);
-        }
-        return LRESULT(0);
-    }
-    if msg == WM_CLOSE {
-        unsafe {
-            let _ = PostMessageW(Some(parent), WM_COMMAND, WPARAM(DIALOG_CANCEL), LPARAM(0));
-        }
-        return LRESULT(0);
-    }
-    unsafe { DefWindowProcW(hwnd, msg, w, l) }
-}
 struct WindowLifetime<'a> {
     hwnd: HWND,
     app: &'a RefCell<App>,
@@ -1931,6 +3595,7 @@ impl Drop for WindowLifetime<'_> {
     fn drop(&mut self) {
         let worker = {
             let mut a = self.app.borrow_mut();
+            a.requests.close();
             a.stop.store(true, Ordering::Release);
             a.cancel_connect.store(true, Ordering::Release);
             a.release();
@@ -1950,16 +3615,88 @@ impl Drop for WindowLifetime<'_> {
                 let _ = DestroyWindow(self.hwnd);
             }
         }
+        effects::flush();
     }
 }
 pub fn run(options: Options) -> Result<()> {
+    let mut instance = None;
+    for _ in 0..100 {
+        match crate::instance::acquire()? {
+            crate::instance::Acquisition::Open(guard) => {
+                instance = Some(guard);
+                break;
+            }
+            crate::instance::Acquisition::Existing(hwnd) => {
+                let bytes = serde_json::to_vec(&options)?;
+                let data = COPYDATASTRUCT {
+                    dwData: 1,
+                    cbData: bytes.len() as u32,
+                    lpData: bytes.as_ptr() as *mut _,
+                };
+                let mut delivered = 0;
+                let sent = unsafe {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        WM_COPYDATA,
+                        WPARAM(0),
+                        LPARAM((&data as *const COPYDATASTRUCT) as isize),
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                        500,
+                        Some(&mut delivered),
+                    )
+                };
+                if sent.0 != 0 && delivered == 1 {
+                    crate::instance::focus_window(hwnd);
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    let instance = instance.context("Connect is not responding. Close Connect and try again.")?;
+    register_classes()?;
+    let streams = Arc::new(Mutex::new(Vec::new()));
+    run_window(options, None, streams.clone())?;
+    drop(instance); // a closed Connect can be reopened while its streams finish
+    let workers = std::mem::take(&mut *streams.lock().unwrap());
+    for worker in workers {
+        let _ = worker.join();
+    }
+    Ok(())
+}
+fn run_window(
+    options: Options,
+    initial: Option<(SavedHost, Option<LiveLink>)>,
+    streams: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+) -> Result<()> {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let directory = identity::default_directory()?;
     let (tx, rx) = mpsc::channel();
-    let mut app = Box::new(RefCell::new(App {
+    let inbox = Arc::new(crate::instance::Inbox::default());
+    let app = Box::new(RefCell::new(App {
         hwnd: HWND::default(),
+        is_stream: initial.is_some(),
+        streams,
+        requests: inbox.clone(),
+        request_options: None,
+        toolbar: vec![],
+        toolbar_panel: HWND::default(),
+        tooltip: HWND::default(),
+        tooltip_names: vec![],
+        theme: ui::Theme::new(
+            initial.is_some() || ui::system_dark(),
+            unsafe { GetDpiForSystem() }.max(96),
+        ),
+        grid: HWND::default(),
+        tiles: vec![],
+        hover: vec![],
+        scroll: 0,
+        empty: HWND::default(),
+        toolbar_seen: Instant::now(),
+        toolbar_visible: false,
+        fullscreen_restore: None,
         directory,
         options,
         notify: Notify { tx, hwnd: 0 },
@@ -1974,8 +3711,7 @@ pub fn run(options: Options) -> Result<()> {
         saved: vec![],
         store_busy: false,
         store_writing: false,
-        lookup_id: 0,
-        lookup_pending: false,
+        lookup: crate::address::Lookup::default(),
         dialog: None,
         dialog_id: 0,
         refresh_id: 0,
@@ -1999,6 +3735,7 @@ pub fn run(options: Options) -> Result<()> {
         host: None,
         sources: vec![],
         source: String::new(),
+        menu_bar: HMENU::default(),
         source_menu: HMENU::default(),
         keys_menu: HMENU::default(),
         view_menu: HMENU::default(),
@@ -2018,44 +3755,58 @@ pub fn run(options: Options) -> Result<()> {
         closing: false,
         cancel_connect: Arc::new(AtomicBool::new(false)),
     }));
+    let state = Box::new(WindowState {
+        app,
+        inbox,
+        connect: initial.is_none(),
+    });
+    let app = &state.app;
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let class = WNDCLASSW {
-            hInstance: instance.into(),
-            lpszClassName: w!("SillViewer"),
-            lpfnWndProc: Some(wndproc),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as *mut _),
-            ..Default::default()
-        };
-        ensure!(RegisterClassW(&class) != 0, "register viewer window");
-        let dialog = WNDCLASSW {
-            lpszClassName: w!("SillViewerDialog"),
-            lpfnWndProc: Some(dialog_proc),
-            ..class
-        };
-        ensure!(RegisterClassW(&dialog) != 0, "register pairing dialog");
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("SillViewer"),
-            w!("Sill Viewer — Hosts"),
-            WS_OVERLAPPEDWINDOW,
+            if initial.is_some() {
+                w!("SillViewer")
+            } else {
+                w!("SillConnect")
+            },
+            w!("Connect"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1000,
-            720,
+            (if initial.is_some() { 1100 } else { 640 }) * GetDpiForSystem() as i32 / 96,
+            (if initial.is_some() { 720 } else { 460 }) * GetDpiForSystem() as i32 / 96,
             None,
             None,
             Some(instance.into()),
-            Some((&mut *app as *mut RefCell<App>).cast()),
+            Some((&*state as *const WindowState).cast()),
         )?;
-        let _lifetime = WindowLifetime { hwnd, app: &app };
+        let _lifetime = WindowLifetime { hwnd, app };
         {
             let mut a = app.borrow_mut();
             a.hwnd = hwnd;
             a.notify.hwnd = hwnd.0 as usize;
+            a.theme = ui::Theme::new(
+                a.is_stream || ui::system_dark(),
+                GetDpiForWindow(hwnd).max(96),
+            );
+            ui::chrome(hwnd, a.is_stream || ui::system_dark());
             a.init()?;
+            if let Some((host, live)) = initial {
+                a.host = Some(host.clone());
+                a.restore_frame();
+                drop(a);
+                effects::flush();
+                app.borrow_mut().update_theme()?;
+                app.borrow_mut().start_live(host, live)?;
+            } else {
+                a.restore_frame();
+                drop(a);
+                effects::flush();
+                app.borrow_mut().update_theme()?;
+            }
         }
+        effects::flush();
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
         let mut msg = MSG::default();
@@ -2066,8 +3817,131 @@ pub fn run(options: Options) -> Result<()> {
             }
             ensure!(result != -1, "GetMessageW failed");
             let dialog = app.borrow().dialog.as_ref().map(|d| d.hwnd);
+            if dialog.is_some() && msg.message == WM_KEYDOWN && matches!(msg.wParam.0, 13 | 27) {
+                invoke(
+                    app,
+                    if msg.wParam.0 == 13 {
+                        DIALOG_OK
+                    } else {
+                        DIALOG_CANCEL
+                    },
+                );
+                continue;
+            }
+            if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                let a = app.borrow();
+                let shortcut = crate::design::local_shortcut(
+                    a.capture.load(Ordering::Acquire),
+                    a.is_stream,
+                    msg.wParam.0 as u16,
+                    GetKeyState(VK_CONTROL.0 as i32) < 0,
+                    GetKeyState(VK_MENU.0 as i32) < 0,
+                );
+                drop(a);
+                if let Some(shortcut) = shortcut {
+                    // Repeated keydown must not open duplicate dialogs/windows or close twice.
+                    if msg.lParam.0 & (1 << 30) == 0 {
+                        match shortcut {
+                            crate::design::LocalShortcut::Connect => invoke(app, CONNECT_WINDOW),
+                            crate::design::LocalShortcut::Add => invoke(app, MANUAL),
+                            crate::design::LocalShortcut::Close => {
+                                if dialog.is_some() {
+                                    invoke(app, DIALOG_CANCEL);
+                                } else {
+                                    let _ =
+                                        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
             if dialog.is_some_and(|d| IsDialogMessageW(d, &msg).as_bool()) {
                 continue;
+            }
+            if !app.borrow().is_stream && dialog.is_none() && msg.message == WM_KEYDOWN {
+                let mut a = app.borrow_mut();
+                let current = a.tiles.iter().position(|h| *h == msg.hwnd);
+                if msg.wParam.0 == VK_TAB.0 as usize {
+                    let mut order = vec![a.manual];
+                    if a.rows.is_empty() {
+                        order.push(a.empty);
+                    } else {
+                        order.extend(a.tiles.iter().copied());
+                    }
+                    let index = order
+                        .iter()
+                        .position(|h| *h == msg.hwnd)
+                        .unwrap_or(order.len() - 1);
+                    let next = if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                        (index + order.len() - 1) % order.len()
+                    } else {
+                        (index + 1) % order.len()
+                    };
+                    let target = order[next];
+                    let result = if let Some(tile) = a.tiles.iter().position(|h| *h == target) {
+                        a.select_tile(tile, true)
+                    } else {
+                        let _ = effects::focus(Some(target));
+                        Ok(())
+                    };
+                    drop(a);
+                    effects::flush();
+                    if let Err(e) = result {
+                        error(hwnd, &format!("{e:#}"));
+                    }
+                    continue;
+                }
+                if let Some(index) = current {
+                    let width = a.settings.lock().map(|s| s.size[0]).unwrap_or(640);
+                    let columns =
+                        crate::design::grid_columns(width as f64 * 96. / a.theme.dpi as f64);
+                    let next = match msg.wParam.0 as u16 {
+                        0x25 => Some(index.saturating_sub(1)),
+                        0x27 => Some((index + 1).min(a.tiles.len() - 1)),
+                        0x26 => Some(index.saturating_sub(columns)),
+                        0x28 => Some((index + columns).min(a.tiles.len() - 1)),
+                        0x24 => Some(0),
+                        0x23 => Some(a.tiles.len() - 1),
+                        _ => None,
+                    };
+                    if let Some(next) = next {
+                        let result = a.select_tile(next, true);
+                        drop(a);
+                        effects::flush();
+                        if let Err(e) = result {
+                            error(hwnd, &format!("{e:#}"));
+                        }
+                        continue;
+                    }
+                    if msg.wParam.0 == VK_RETURN.0 as usize {
+                        drop(a);
+                        if msg.lParam.0 & (1 << 30) != 0 {
+                            continue;
+                        }
+                        invoke(app, TILE_BASE + index);
+                        continue;
+                    }
+                }
+            }
+            if dialog.is_none()
+                && msg.message == WM_KEYDOWN
+                && !app.borrow().capture.load(Ordering::Acquire)
+            {
+                if msg.wParam.0 == VK_RETURN.0 as usize {
+                    let id = GetDlgCtrlID(msg.hwnd) as usize;
+                    if matches!(id, MANUAL | RECONNECT | CLOSE) {
+                        invoke(app, id);
+                        continue;
+                    }
+                }
+                if app.borrow().is_stream
+                    && msg.wParam.0 == VK_TAB.0 as usize
+                    && IsDialogMessageW(hwnd, &msg).as_bool()
+                {
+                    continue;
+                }
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -2075,4 +3949,68 @@ pub fn run(options: Options) -> Result<()> {
     }
     app.borrow().stop.store(true, Ordering::Release);
     Ok(())
+}
+
+fn register_classes() -> Result<()> {
+    unsafe {
+        ensure!(
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_STANDARD_CLASSES,
+            })
+            .as_bool(),
+            "initialize common controls"
+        );
+        let instance = GetModuleHandleW(None)?;
+        let class = WNDCLASSW {
+            hInstance: instance.into(),
+            lpszClassName: w!("SillViewer"),
+            lpfnWndProc: Some(wndproc),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            ..Default::default()
+        };
+        ensure!(RegisterClassW(&class) != 0, "register viewer window");
+        let dialog = WNDCLASSW {
+            lpszClassName: w!("SillViewerDialog"),
+            lpfnWndProc: Some(ui::surface_proc),
+            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as *mut _),
+            ..class
+        };
+        ensure!(RegisterClassW(&dialog) != 0, "register pairing dialog");
+
+        let surface = WNDCLASSW {
+            lpszClassName: w!("SillSurface"),
+            lpfnWndProc: Some(ui::surface_proc),
+            ..class
+        };
+        ensure!(RegisterClassW(&surface) != 0, "register viewer surface");
+        let connect = WNDCLASSW {
+            lpszClassName: w!("SillConnect"),
+            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as *mut _),
+            ..class
+        };
+        ensure!(RegisterClassW(&connect) != 0, "register Connect window");
+    }
+    Ok(())
+}
+
+fn network_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("viewer network runtime")
+    })
+}
+
+fn invoke(app: &RefCell<App>, command: usize) {
+    let result = app.borrow_mut().command(command, 0);
+    effects::flush();
+    if let Err(e) = result {
+        let hwnd = app.borrow().hwnd;
+        error(hwnd, &format!("{e:#}"));
+    }
 }

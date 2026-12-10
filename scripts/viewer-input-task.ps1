@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$Script, [string]$Exe = "$env:USERPROFILE\Code\sill-windows-viewer\target\release\sill-viewer.exe")
+param([Parameter(Mandatory = $true)][string]$Script, [string]$Exe = "$env:USERPROFILE\Code\sill-windows-viewer\target\release\sill-windows.exe")
 $ErrorActionPreference = "Stop"
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Build the viewer first: $Exe" }
 if (Test-Path -LiteralPath $Script) {
@@ -9,7 +9,7 @@ if (Test-Path -LiteralPath $Script) {
     $scriptPath = Join-Path $env:TEMP "SillViewer-input.json"
     [System.IO.File]::WriteAllText($scriptPath, $Script, (New-Object System.Text.UTF8Encoding($false)))
 }
-$action = "`"$Exe`" drive --script `"$scriptPath`""
+$action = "`"$Exe`" viewer drive --script `"$scriptPath`""
 # /it defaults to the current account. Avoid alternate-account password prompts.
 $runAs = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 # Windows PowerShell's native argument marshalling strips unescaped inner quotes.

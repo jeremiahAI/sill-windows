@@ -530,10 +530,12 @@ mod tests {
     }
     #[test]
     fn software_nv12_video_processor_color_fit_and_crop() -> Result<()> {
+        crate::runtime::use_cargo_profile_dir_for_tests();
         exercise(Mode::Sw)
     }
     #[test]
     fn hardware_nv12_video_processor_color_fit_and_crop() -> Result<()> {
+        crate::runtime::use_cargo_profile_dir_for_tests();
         exercise(Mode::Hw)
     }
 }

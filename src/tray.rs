@@ -144,6 +144,7 @@ fn menu(hwnd: HWND, host: &Arc<Host>) -> Result<()> {
         let result = (|| -> Result<()> {
             append(menu, MF_STRING | MF_DISABLED, 0, &status(host))?;
             append(menu, MF_SEPARATOR, 0, "")?;
+            append(menu, MF_STRING, 4, "Connect to a Device…")?;
             append(menu, MF_STRING, 1, "Pair new device…")?;
             let devices = host.identity.lock().unwrap().devices.clone();
             for (i, device) in devices.iter().take(512).enumerate() {
@@ -181,6 +182,7 @@ fn menu(hwnd: HWND, host: &Arc<Host>) -> Result<()> {
             .0 as usize;
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             match selected {
+                4 => launch_viewer()?,
                 1 => {
                     // Show codes off the icon's event thread, keeping Quit/Remove responsive.
                     let host = host.clone();
@@ -297,4 +299,13 @@ pub fn start(host: Arc<Host>, show_icon: bool) -> std::thread::JoinHandle<()> {
             windows::Win32::System::Com::CoUninitialize();
         }
     })
+}
+
+/// Run the same executable in an isolated viewer process. Normal hosts inherit
+/// their current user's token; an elevated host refuses to launch a viewer.
+fn launch_viewer() -> Result<()> {
+    if sill_viewer::instance::focus() {
+        return Ok(());
+    }
+    sill_viewer::instance::launch_viewer()
 }

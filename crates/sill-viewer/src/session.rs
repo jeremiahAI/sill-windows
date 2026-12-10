@@ -24,6 +24,21 @@ use tokio::{
     sync::mpsc,
 };
 
+#[derive(Debug)]
+pub struct PairingNeeded;
+impl std::fmt::Display for PairingNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This device needs its pairing code the first time.")
+    }
+}
+impl std::error::Error for PairingNeeded {}
+pub fn goodbye(reason: &str, message: &str) -> anyhow::Error {
+    if matches!(reason, "removed" | "pairing" | "unpaired") {
+        PairingNeeded.into()
+    } else {
+        anyhow::anyhow!("host goodbye: {reason} {message}")
+    }
+}
 pub struct Options {
     pub frames: u64,
     pub fps: u32,
@@ -33,6 +48,8 @@ pub struct Options {
     pub source: String,
     pub png: Option<PathBuf>,
     pub script: Vec<Step>,
+    /// Already received during the address-sheet handshake; replay before socket reads.
+    pub initial_messages: Vec<Message>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -45,6 +62,7 @@ impl Default for Options {
             source: "desktop".into(),
             png: None,
             script: vec![],
+            initial_messages: vec![],
         }
     }
 }
@@ -207,6 +225,7 @@ pub enum Command {
 }
 #[derive(Debug, Serialize)]
 pub struct LiveStats {
+    pub rtt_ms: i32,
     pub decode_ms_p50: f64,
     pub decode_ms_p95: f64,
     pub decoder: String,
@@ -305,8 +324,15 @@ where
         writer.shutdown().await?;
         Ok(())
     }));
+    let preflight = !options.initial_messages.is_empty();
+    let initial_messages = options.initial_messages;
     let (g, n, r) = (gap.clone(), received.clone(), rtt.clone());
     tasks.0.push(tokio::spawn(async move {
+        for message in initial_messages {
+            if incoming.send(Ok(message)).await.is_err() {
+                return Ok(());
+            }
+        }
         loop {
             match read_message(&mut reader, &r).await {
                 Ok(m) => {
@@ -331,20 +357,11 @@ where
         }
         Ok(())
     }));
-    let hello = Hello {
-        protocol: Some(1),
-        app_version: Some(env!("CARGO_PKG_VERSION").into()),
-        build: Some("1".into()),
-        device: Some(crate::identity::computer_name()),
-        platform: Some("windows".into()),
-        keys: Some("exact".into()),
-        text_focus: Some(1),
-        ..Default::default()
-    };
-    // Both policies map on the viewer; the host must never remap those usages.
-    let hello_message = Message::json(kind::HELLO, &hello)?;
+    let hello_message = Message::json(kind::HELLO, &hello())?;
     let hello_payload: serde_json::Value = serde_json::from_slice(&hello_message.payload)?;
-    send(&tx, hello_message).await?;
+    if !preflight {
+        send(&tx, hello_message).await?;
+    }
     let began = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut second = tokio::time::interval_at(
@@ -432,7 +449,7 @@ where
                 match m.kind {
                     kind::WINDOW_LIST=>{
                         let catalog:serde_json::Value=serde_json::from_slice(&m.payload)?;
-                        if !ready {send(&tx,Message::json(kind::FETCH_MENU,&serde_json::json!({"token":1}))?).await?;send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;let selected=source(&catalog,&options.source)?;send(&tx,Message::json(kind::SELECT_SOURCE,&selected)?).await?;ready=true;streaming=true;if let Some(s)=store{s.upsert(host.clone())?;}}
+                        if !ready {send(&tx,Message::json(kind::FETCH_MENU,&serde_json::json!({"token":1}))?).await?;send(&tx,Message::json(kind::VIEWPORT,&viewport)?).await?;let selected=source(&catalog,&options.source)?;send(&tx,Message::json(kind::SELECT_SOURCE,&selected)?).await?;ready=true;streaming=true;host.last_connected=Some(wire::now());if let Some(s)=store{s.upsert(host.clone())?;}}
                         if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Catalog(catalog))?;}
                     },
                     kind::PARAMETER_SETS=>if let Ok(p)=Parameters::parse(&m.payload) && params.as_ref()!=Some(&p) {decoder.configure(&p)?;params=Some(p);need_key=true;},
@@ -448,14 +465,14 @@ where
                         let start=Instant::now();let result=p.frame(&m.payload).and_then(|mut bytes|{if need_key {let mut all=p.annex_b();all.append(&mut bytes);bytes=all;}decoder.decode(&bytes,m.timestamp)});
                         match result {Ok(n)=>{decode_ms.push(start.elapsed().as_secs_f64()*1000.);times.frames_decoded+=n as u64;if n>0{first_decoded.get_or_insert_with(Instant::now);last_decoded_at=Instant::now();if m.keyframe{need_key=false;recovery.picture_back(elapsed);}}},Err(e)=>{if e.is::<crate::video::FatalPresentation>() {return Err(e);}need_key=true;decoder.reset();decoder_resets+=1;recovery.interrupted(elapsed);}}
                     },
-                    kind::HOST_SETTINGS=>{if let Ok(v)=serde_json::from_slice::<serde_json::Value>(&m.payload){host.os=crate::keymap::HostOs::from_wire(v["os"].as_str());if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Host(host.clone()))?;}
+                    kind::HOST_SETTINGS=>{if let Ok(v)=serde_json::from_slice::<serde_json::Value>(&m.payload){host.os=crate::keymap::HostOs::from_wire(v["os"].as_str());host.platform=v["os"].as_str().map(str::to_owned);if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Host(host.clone()))?;}
                         if let Some(s)=store{s.upsert(host.clone())?;}}},
                     kind::MAC_INFO=>{if host.apply_info(&m.payload).unwrap_or(false) {if let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Host(host.clone()))?;}
                         if let Some(s)=store {s.upsert(host.clone())?;}}},
                     kind::CURSOR_SHAPE=>{if let Ok(shape)=CursorShape::decode(&m.payload) && let Some(ui)=interactive.as_mut(){ui.observer.event(Event::Cursor(shape))?;}},
                     kind::PING=>send(&tx,Message::new(kind::PONG,m.payload)).await?,
-                    kind::PONG=>if m.payload.len()==8 {let sent=f64::from_be_bytes(m.payload[..].try_into()?);if sent.is_finite() && sent<=elapsed{rtts.push(((elapsed-sent)*1000.) as i32);}},
-                    kind::GOODBYE=>{let g:serde_json::Value=serde_json::from_slice(&m.payload).unwrap_or_default();bail!("host goodbye: {} {}",g["reason"].as_str().unwrap_or(""),g["message"].as_str().unwrap_or(""));},
+                    kind::PONG=>if m.payload.len()==8 {let sent=f64::from_be_bytes(m.payload[..].try_into()?);let now=began.elapsed().as_secs_f64();if sent.is_finite() && sent<=now{rtts.push(((now-sent)*1000.).round() as i32);}},
+                    kind::GOODBYE=>{let g:serde_json::Value=serde_json::from_slice(&m.payload).unwrap_or_default();return Err(goodbye(g["reason"].as_str().unwrap_or(""),g["message"].as_str().unwrap_or("")));},
                     _=>{}
                 }
             },
@@ -469,6 +486,7 @@ where
                 send(&tx,Message::json(kind::CLIENT_STATS,&stats)?).await?;
                 if let Some(ui)=interactive.as_mut(){
                     ui.observer.event(Event::Stats(LiveStats {
+                        rtt_ms:round,
                         decode_ms_p50:percentile(&mut decode_ms,0.5),decode_ms_p95:percentile(&mut decode_ms,0.95),
                         decoder:decoder.name().into(),host_os:host.os,key_map:host.key_mode,hello:hello_payload.clone(),last_key_event:last_key_event.clone(),decoder_resets,keyframe_requests,
                     }))?;
@@ -501,6 +519,61 @@ where
     times.decoder = decoder.name().into();
     times.adapter = decoder.adapter().into();
     Ok(times)
+}
+
+fn hello() -> Hello {
+    Hello {
+        protocol: Some(1),
+        app_version: Some(env!("CARGO_PKG_VERSION").into()),
+        build: Some("1".into()),
+        device: Some(crate::identity::computer_name()),
+        platform: Some("windows".into()),
+        keys: Some("exact".into()),
+        text_focus: Some(1),
+        ..Default::default()
+    }
+}
+/// A connected socket plus its first protocol messages, owned by one persistent
+/// runtime through the sheet-to-stream handoff. No second dial or Hello is sent.
+pub struct Prepared {
+    pub link: TlsLink<tokio::net::TcpStream>,
+    pub messages: Vec<Message>,
+}
+pub async fn prepare(mut link: TlsLink<tokio::net::TcpStream>) -> Result<Prepared> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        link.send(
+            kind::HELLO,
+            &serde_json::to_vec(&hello())?,
+            sill_core::link::Lane::Control,
+        )
+        .await?;
+        let mut messages = Vec::new();
+        let mut bytes = 0usize;
+        loop {
+            let message = link.receive().await?;
+            if message.kind == kind::PING {
+                link.send(kind::PONG, &message.payload, sill_core::link::Lane::Control)
+                    .await?;
+                continue;
+            }
+            bytes += message.payload.len();
+            ensure!(bytes <= 4 << 20, "host startup messages exceed 4 MiB");
+            if message.kind == kind::GOODBYE {
+                let g: serde_json::Value =
+                    serde_json::from_slice(&message.payload).unwrap_or_default();
+                let reason = g["reason"].as_str().unwrap_or("");
+                return Err(goodbye(reason, g["message"].as_str().unwrap_or("")));
+            }
+            let ready = message.kind == kind::WINDOW_LIST;
+            messages.push(message);
+            ensure!(messages.len() <= 16, "host sent too many startup messages");
+            if ready {
+                return Ok(Prepared { link, messages });
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("The connection timed out. Check the address and try again."))?
 }
 
 #[cfg(test)]
@@ -537,5 +610,16 @@ mod tests {
         assert!(source(&v, "window:missing").is_err());
         assert_eq!(sample(&mut vec![]), (-1, -1));
         assert_eq!(sample(&mut vec![10, 1, 3, 8]), (8, 10));
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    #[test]
+    fn only_protocol_pairing_reasons_request_pairing() {
+        for r in ["removed", "pairing", "unpaired"] {
+            assert!(super::goodbye(r, "").is::<super::PairingNeeded>());
+        }
+        assert!(!super::goodbye("error", "DXGI_ERROR_DEVICE_REMOVED").is::<super::PairingNeeded>());
     }
 }

@@ -5,16 +5,31 @@ use sill_viewer::{
     identity, session,
 };
 use std::{collections::HashMap, time::Duration};
-fn args() -> Result<(Option<String>, HashMap<String, String>)> {
-    let mut args = std::env::args().skip(1);
-    let first = args.next();
-    let (command, pending) = match first {
-        Some(s) if s.starts_with("--") && s != "--help" => (Some("gui".into()), Some(s)),
-        other => (other, None),
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(String, HashMap<String, String>)> {
+    let mut args = args.into_iter();
+    let route = args.next().context("expected view or viewer")?;
+    let command = match route.as_str() {
+        "view" => "gui".to_owned(),
+        "viewer" => args
+            .next()
+            .context("expected viewer test|drive|list|pair")?,
+        _ => bail!("expected view or viewer"),
     };
-    let mut args = pending.into_iter().chain(args);
+    ensure!(
+        matches!(
+            command.as_str(),
+            "gui" | "test" | "drive" | "list" | "pair" | "help" | "--help" | "-h"
+        ),
+        "unknown viewer command {command}"
+    );
     let mut flags = HashMap::new();
+    if matches!(command.as_str(), "help" | "--help" | "-h") {
+        return Ok(("help".into(), flags));
+    }
     while let Some(key) = args.next() {
+        if matches!(key.as_str(), "--help" | "-h") {
+            return Ok(("help".into(), HashMap::new()));
+        }
         ensure!(key.starts_with("--"), "expected --option");
         let value = if matches!(key.as_str(), "--json" | "--dev-self" | "--fullscreen") {
             "true".into()
@@ -29,10 +44,13 @@ fn args() -> Result<(Option<String>, HashMap<String, String>)> {
     }
     Ok((command, flags))
 }
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let (command, mut flags) = args()?;
-    let command = command.unwrap_or_else(|| "gui".into());
+pub async fn run(args: Vec<String>) -> Result<()> {
+    let (command, mut flags) = parse(args)?;
+    #[cfg(windows)]
+    if matches!(command.as_str(), "gui" | "test" | "drive") {
+        sill_viewer::instance::require_unelevated()?;
+        sill_viewer::runtime::initialize()?;
+    }
     if matches!(command.as_str(), "gui" | "drive") {
         #[cfg(windows)]
         {
@@ -48,7 +66,7 @@ async fn main() -> Result<()> {
     }
     if matches!(command.as_str(), "--help" | "help") {
         println!(
-            "sill-viewer [gui [--host <addr|name>] [--source desktop|window:<title>] [--fullscreen] [--stats-file path] [--dev-self]]\nsill-viewer drive --script input.json [--title <prefix>]\nsill-viewer list [--seconds 3] [--dev-self]\nsill-viewer pair --host <addr> --code <12 digits>\nsill-viewer test --host <addr|name> [--frames 120] [--fps 60|120] [--source desktop|window:<title>] [--png out.png] [--script input.json] [--decoder auto|hw|sw] [--width 1280 --height 720] [--json]"
+            "sill-windows view [--host <addr|name|id>] [--source desktop|window:<title>] [--fullscreen] [--stats-file path] [--dev-self]\nsill-windows viewer drive --script input.json [--title <prefix>]\nsill-windows viewer list [--seconds 3] [--dev-self]\nsill-windows viewer pair --host <addr> --code <12 digits>\nsill-windows viewer test --host <addr|name|id> [--frames 120] [--fps 60|120] [--source desktop|window:<title>] [--png out.png] [--script input.json] [--decoder auto|hw|sw] [--width 1280 --height 720] [--json]"
         );
         return Ok(());
     }
@@ -211,9 +229,7 @@ async fn run_test(
 
 #[cfg(windows)]
 fn logging() -> Result<()> {
-    let directory =
-        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA missing")?)
-            .join("SillViewer");
+    let directory = identity::default_directory()?;
     std::fs::create_dir_all(&directory)?;
     let file = std::sync::Mutex::new(
         std::fs::OpenOptions::new()
@@ -233,4 +249,80 @@ fn logging() -> Result<()> {
     std::panic::set_hook(Box::new(|info| tracing::error!("panic: {info}")));
     tracing::info!("Sill Viewer {} started", env!("CARGO_PKG_VERSION"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn parsed(s: &[&str]) -> Result<(String, HashMap<String, String>)> {
+        parse(s.iter().map(|s| s.to_string()))
+    }
+    #[test]
+    fn unified_routes_and_harness_flags() {
+        assert_eq!(parsed(&["view"]).unwrap().0, "gui");
+        let (_, flags) = parsed(&[
+            "view",
+            "--host",
+            "Work Mac",
+            "--source",
+            "window:Untitled",
+            "--fullscreen",
+            "--stats-file",
+            "out.jsonl",
+        ])
+        .unwrap();
+        assert_eq!(flags["--host"], "Work Mac");
+        assert_eq!(flags["--fullscreen"], "true");
+        for command in ["test", "drive", "list", "pair"] {
+            assert_eq!(
+                parsed(&["viewer", command, "--host", "terra"]).unwrap().0,
+                command
+            );
+        }
+        let (_, flags) = parsed(&[
+            "viewer",
+            "test",
+            "--json",
+            "--frames",
+            "120",
+            "--decoder",
+            "sw",
+        ])
+        .unwrap();
+        assert_eq!(flags["--json"], "true");
+        for invalid in [
+            vec!["viewer"],
+            vec!["viewer", "other"],
+            vec!["view", "--host"],
+            vec!["view", "--fullscreen", "--fullscreen"],
+            vec!["view", "terra"],
+        ] {
+            assert!(parsed(&invalid).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    #[test]
+    fn help_is_immediate_and_values_can_start_with_dashes() {
+        for args in [
+            vec!["view", "--help", "--host"],
+            vec!["view", "-h"],
+            vec!["viewer", "-h"],
+        ] {
+            assert_eq!(
+                super::parse(args.into_iter().map(String::from)).unwrap().0,
+                "help"
+            );
+        }
+        for flag in ["--title", "--host", "--script", "--source"] {
+            assert_eq!(
+                super::parse(["view", flag, "--value"].into_iter().map(String::from))
+                    .unwrap()
+                    .1[flag],
+                "--value"
+            );
+        }
+    }
 }

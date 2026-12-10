@@ -228,6 +228,12 @@ pub fn client_config(id: &Identity, pin: [u8; 32], alpn: &str) -> Result<rustls:
 pub fn pairing_client_config(id: &Identity) -> Result<rustls::ClientConfig> {
     client_config_inner(id, None, "sill-pair/1")
 }
+/// Explicit address connections to plain hosts may have no saved server pin.
+/// Real hosts still require a paired client certificate and reject this before
+/// startup. Callers must prefer an existing saved pin and never downgrade it.
+pub fn plain_client_config(id: &Identity) -> Result<rustls::ClientConfig> {
+    client_config_inner(id, None, "sill/1")
+}
 fn client_config_inner(
     id: &Identity,
     pin: Option<[u8; 32]>,

@@ -266,9 +266,11 @@ async fn exercise_mode(decoder: &mut impl Decoder, live: bool) -> Result<session
         addresses: vec![endpoint.clone()],
         port: endpoint.port,
         os: HostOs::Mac,
+        platform: None,
         key_mode: KeyMode::MacShortcuts,
         recognition_key: None,
         info_issued_at: 0.,
+        last_connected: None,
         last_worked: Some(endpoint.clone()),
         discovered: vec![],
     };
@@ -283,7 +285,14 @@ async fn exercise_mode(decoder: &mut impl Decoder, live: bool) -> Result<session
         {"wait_ms":1100},{"move":[0.2,0.3]},{"click":[0.4,0.5],"button":"right"},{"scroll":{"dx":0.01,"dy":-0.02}},
         {"keys":"ctrl+c"},{"text":"Hello!"},{"cad":true},{"png":snapshot.to_str().unwrap()}
     ]))?;
+    let (link, initial_messages) = if live {
+        let prepared = session::prepare(link).await?;
+        (prepared.link, prepared.messages)
+    } else {
+        (link, vec![])
+    };
     let options = Options {
+        initial_messages,
         frames: 10,
         source: "window:test".into(),
         png: Some(d.path().join("first.png")),
@@ -329,6 +338,7 @@ async fn exercise_mode(decoder: &mut impl Decoder, live: bool) -> Result<session
             tx.send(session::Command::Disconnect).unwrap();
         });
         let options = Options {
+            initial_messages: options.initial_messages,
             source: "window:test".into(),
             ..Default::default()
         };
@@ -390,6 +400,7 @@ async fn portable_session_tls_script_and_stats() -> Result<()> {
 #[cfg(windows)]
 #[tokio::test]
 async fn headless_hevc_software() -> Result<()> {
+    sill_viewer::runtime::use_cargo_profile_dir_for_tests();
     let mut d = sill_viewer::decode::HevcDecoder::new(sill_viewer::decode::Mode::Sw)?;
     let t = exercise(&mut d).await?;
     assert_eq!(t.decoder, "software");
@@ -402,6 +413,7 @@ async fn headless_hevc_software() -> Result<()> {
 #[cfg(windows)]
 #[tokio::test]
 async fn headless_hevc_d3d11va() -> Result<()> {
+    sill_viewer::runtime::use_cargo_profile_dir_for_tests();
     let mut d = sill_viewer::decode::HevcDecoder::new(sill_viewer::decode::Mode::Hw)?;
     let t = exercise(&mut d).await?;
     assert_eq!(t.decoder, "d3d11va");
@@ -421,5 +433,80 @@ async fn interactive_tls_controls_cursor_stats_and_ordered_disconnect() -> Resul
         true,
     )
     .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn address_preflight_reports_pairing_before_opening_a_stream() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let h = tempfile::tempdir()?;
+    let device = Identity::load(d.path())?;
+    let host = Identity::load(h.path())?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = Endpoint::parse(&listener.local_addr()?.to_string())?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(sill_core::tls::config(&host)?));
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await?;
+        let mut link = TlsLink::new(acceptor.accept(tcp).await?)?;
+        // Unknown SPKI must close before Hello, stream request or input.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), link.receive())
+                .await?
+                .is_err()
+        );
+        Ok::<_, anyhow::Error>(())
+    });
+    let store = HostStore::new(d.path());
+    let error = match sill_viewer::pair::plain(&device, &endpoint, &store).await {
+        Ok(_) => panic!("unknown SPKI accepted"),
+        Err(e) => e,
+    };
+    assert!(error.is::<session::PairingNeeded>());
+    assert_eq!(
+        error.to_string(),
+        "This device needs its pairing code the first time."
+    );
+    assert!(store.load()?.is_empty());
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_code_new_route_preserves_saved_identity_and_metadata() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let h = tempfile::tempdir()?;
+    let device = Identity::load(d.path())?;
+    let host = Identity::load(h.path())?;
+    let store = HostStore::new(d.path());
+    let saved: sill_viewer::hosts::SavedHost = serde_json::from_value(serde_json::json!({
+        "id":sill_core::identity::encode(&host.fingerprint), "name":"Work Mac", "addresses":[{"host":"192.168.1.10","port":7455}], "port":7455,
+        "recognitionKey":sill_core::identity::encode(&[5;32]), "keyMode":"exact", "infoIssuedAt":1234.0
+    }))?;
+    store.upsert(saved.clone())?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = Endpoint::parse(&listener.local_addr()?.to_string())?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(sill_core::tls::config(&host)?));
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await?;
+        let mut link = TlsLink::new(acceptor.accept(tcp).await?)?;
+        assert_eq!(link.receive().await?.kind, kind::HELLO);
+        link.send(
+            kind::GOODBYE,
+            br#"{"reason":"removed"}"#,
+            sill_core::link::Lane::Control,
+        )
+        .await?;
+        link.close().await
+    });
+    let (updated, link) = sill_viewer::pair::plain(&device, &endpoint, &store).await?;
+    assert_eq!(updated.name, saved.name);
+    assert_eq!(updated.recognition_key, saved.recognition_key);
+    assert_eq!(updated.key_mode, saved.key_mode);
+    assert_eq!(updated.info_issued_at, saved.info_issued_at);
+    assert!(updated.addresses.contains(&endpoint));
+    assert!(updated.addresses.contains(&saved.addresses[0]));
+    assert!(matches!(session::prepare(link).await, Err(e) if e.is::<session::PairingNeeded>()));
+    assert_eq!(store.load()?[0].addresses, saved.addresses); // no unauthenticated write
+    server.await??;
     Ok(())
 }

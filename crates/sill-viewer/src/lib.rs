@@ -14,3 +14,12 @@ pub mod video;
 #[cfg(windows)]
 pub mod gui;
 pub mod interaction;
+
+pub mod address;
+pub mod instance;
+
+pub mod runtime;
+
+pub mod options;
+
+pub mod design;

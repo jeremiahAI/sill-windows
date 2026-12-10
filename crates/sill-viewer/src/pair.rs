@@ -86,11 +86,22 @@ pub async fn by_code(
     let mut link = dial(id, endpoint, None, "sill-pair/1").await?;
     let host = link.peer_key();
     let key = tokio::task::spawn_blocking(move || pairing::code_key(&code, &host)).await?;
+    exchange(id, endpoint, store, &mut link, &key, "code").await
+}
+async fn exchange(
+    id: &Identity,
+    endpoint: &Endpoint,
+    store: &HostStore,
+    link: &mut TlsLink<TcpStream>,
+    key: &[u8],
+    method: &str,
+) -> Result<SavedHost> {
+    let host = link.peer_key();
     let result = async {
         let req = PairRequest {
             v: 1,
-            method: "code".into(),
-            proof: identity::encode(&pairing::proof(&key, &host, &id.fingerprint, true)),
+            method: method.into(),
+            proof: identity::encode(&pairing::proof(key, &host, &id.fingerprint, true)),
             name: crate::identity::computer_name(),
             model: Some("Windows PC".into()),
         };
@@ -106,7 +117,7 @@ pub async fn by_code(
             "unexpected pairing response"
         );
         let r: PairResult = serde_json::from_slice(&msg.payload)?;
-        verify_result(&r, &key, &host, &id.fingerprint)?;
+        verify_result(&r, key, &host, &id.fingerprint)?;
         let mut saved = store
             .load()?
             .into_iter()
@@ -117,9 +128,11 @@ pub async fn by_code(
                 addresses: vec![],
                 port: endpoint.port,
                 os: HostOs::Mac,
+                platform: None,
                 key_mode: KeyMode::MacShortcuts,
                 recognition_key: None,
                 info_issued_at: 0.,
+                last_connected: None,
                 last_worked: None,
                 discovered: vec![],
             });
@@ -142,11 +155,64 @@ pub async fn by_code(
     let _ = link.close().await;
     result
 }
+pub async fn by_link(id: &Identity, raw: &str, store: &HostStore) -> Result<SavedHost> {
+    let link = crate::address::PairLink::parse(raw)?;
+    let mut last = anyhow::anyhow!("No address answered");
+    for endpoint in &link.endpoints {
+        match dial(id, endpoint, Some(link.pin), "sill-pair/1").await {
+            Ok(mut transport) => {
+                let mut saved =
+                    exchange(id, endpoint, store, &mut transport, &link.secret, "qr").await?;
+                for address in &link.endpoints {
+                    if crate::hosts::keepable(&address.host, false)
+                        && !saved.addresses.contains(address)
+                    {
+                        saved.addresses.push(address.clone());
+                    }
+                }
+                store.upsert(saved.clone())?;
+                return Ok(saved);
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+/// Dial only to identify the peer. No application message may be sent until
+/// its TLS SPKI has been matched to an existing saved record.
+pub async fn plain(
+    id: &Identity,
+    endpoint: &Endpoint,
+    store: &HostStore,
+) -> Result<(SavedHost, TlsLink<TcpStream>)> {
+    let config = sill_core::tls::plain_client_config(id)?;
+    let mut link = dial_config(Arc::new(config), endpoint, "sill/1").await?;
+    let Some(mut host) = store
+        .load()?
+        .into_iter()
+        .find(|h| h.id == identity::encode(&link.peer_key()))
+    else {
+        let _ = link.close().await;
+        return Err(crate::session::PairingNeeded.into());
+    };
+    if !host.addresses.contains(endpoint) {
+        host.addresses.push(endpoint.clone());
+    }
+    host.last_worked = Some(endpoint.clone());
+    Ok((host, link))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[tokio::test]
     async fn device_pairs_with_core_host_over_loopback() {
+        pair_loopback(false).await;
+    }
+    #[tokio::test]
+    async fn link_pairs_with_core_pairing_window() {
+        pair_loopback(true).await;
+    }
+    async fn pair_loopback(qr: bool) {
         let d = tempfile::tempdir().unwrap();
         let h = tempfile::tempdir().unwrap();
         let device = Identity::load(d.path()).unwrap();
@@ -157,6 +223,13 @@ mod tests {
         let hostfp = host.fingerprint;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ep = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
+        let raw = window
+            .link(
+                &hostfp,
+                "Loopback",
+                &["127.0.0.1".into(), "other.ts.net".into()],
+            )
+            .replace("p=7455", &format!("p={}", ep.port));
         let acceptor =
             tokio_rustls::TlsAcceptor::from(Arc::new(sill_core::tls::config(&host).unwrap()));
         let server = tokio::spawn(async move {
@@ -180,7 +253,17 @@ mod tests {
             link.close().await.unwrap();
         });
         let store = HostStore::new(d.path());
-        let saved = by_code(&device, &ep, &code, &store).await.unwrap();
+        let saved = if qr {
+            by_link(&device, &raw, &store).await.unwrap()
+        } else {
+            by_code(&device, &ep, &code, &store).await.unwrap()
+        };
+        if qr {
+            assert!(saved.addresses.contains(&Endpoint {
+                host: "other.ts.net".into(),
+                port: ep.port
+            }));
+        }
         assert_eq!(saved.pin().unwrap(), hostfp);
         assert_eq!(store.load().unwrap()[0].id, saved.id);
         server.await.unwrap();
