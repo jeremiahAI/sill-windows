@@ -40,6 +40,8 @@ pub struct Found {
     pub door: Door,
     pub tag: Option<String>,
     pub hostname: Option<String>,
+    /// The host's `os` TXT key ("macos", "windows"); None from older hosts.
+    pub os: Option<String>,
 }
 #[derive(Debug)]
 pub struct Row {
@@ -128,11 +130,14 @@ pub fn merge_with_identity(
             }
             rows[i].addresses = addresses;
             rows[i].nearby = true;
+            if f.os.is_some() {
+                rows[i].os = HostOs::from_wire(f.os.as_deref());
+            }
         } else {
             rows.push(Row {
                 id: None,
                 name: f.name.clone(),
-                os: HostOs::Mac,
+                os: HostOs::from_wire(f.os.as_deref()),
                 addresses: f.addresses.clone(),
                 door: f.door,
                 nearby: true,
@@ -191,9 +196,9 @@ fn browse_updates(
                 Ok(ServiceEvent::ServiceResolved(s)) => {
                     // Preserve prior TXT if a subsequent resolution provides none.
                     let old: Option<&Found> = found.get(s.get_fullname());
-                    let (d, t) = if s.get_properties().iter().next().is_none() {
-                        old.map(|o| (o.door, o.tag.clone()))
-                            .unwrap_or((Door::Plain, None))
+                    let (d, t, os) = if s.get_properties().iter().next().is_none() {
+                        old.map(|o| (o.door, o.tag.clone(), o.os.clone()))
+                            .unwrap_or((Door::Plain, None, None))
                     } else {
                         // Android accepts p/P, but only lowercase r.
                         let prop = |key: &str| {
@@ -205,6 +210,9 @@ fn browse_updates(
                         (
                             door(prop("p").or_else(|| prop("P"))),
                             prop("r").map(str::to_owned),
+                            prop("os")
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_ascii_lowercase),
                         )
                     };
                     let mut addresses: Vec<_> = s
@@ -229,6 +237,7 @@ fn browse_updates(
                             door: d,
                             tag: t,
                             hostname: Some(s.get_hostname().to_owned()),
+                            os,
                         },
                     );
                 }
@@ -292,6 +301,7 @@ mod tests {
             addresses: vec![v4.clone(), v6.clone()],
             door: Door::PairingRequired,
             tag: Some("oaKjpKWmL4V47Ctm".into()),
+            os: None,
             hostname: None,
         };
         assert_eq!(
@@ -303,6 +313,21 @@ mod tests {
             &merge(&[h], &[found], None, &[], true)[0].addresses[..2],
             &[v4, v6]
         );
+    }
+    #[test]
+    fn nearby_row_takes_os_from_txt() {
+        let found = |os: Option<&str>| Found {
+            name: "pc".into(),
+            addresses: vec![Endpoint::parse("192.168.1.2:7455").unwrap()],
+            door: Door::PairingRequired,
+            tag: None,
+            os: os.map(str::to_owned),
+            hostname: None,
+        };
+        let row = |os| merge(&[], &[found(os)], None, &[], true).remove(0).os;
+        assert_eq!(row(Some("windows")), HostOs::Windows);
+        assert_eq!(row(Some("macos")), HostOs::Mac);
+        assert_eq!(row(None), HostOs::Mac);
     }
     #[test]
     fn hide_self_and_manual_merge() {
@@ -324,6 +349,7 @@ mod self_identity_tests {
             addresses: h.addresses.clone(),
             door: Door::Open,
             tag: None,
+            os: None,
             hostname: Some(format!(
                 "sill-{}.local.",
                 sill_core::identity::mac_id(&[1; 32])
@@ -366,6 +392,7 @@ mod route_safety_tests {
     fn discovery_cannot_create_saved_ids_and_fallback_keeps_tunnels_and_remote_routes() {
         let found = Found {
             name: "spoof".into(),
+            os: None,
             hostname: Some("attacker.local.".into()),
             addresses: vec![Endpoint::parse("10.0.0.2").unwrap()],
             door: Door::Open,

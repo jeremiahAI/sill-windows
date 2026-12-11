@@ -80,6 +80,7 @@ pub fn icon_blob(bundle_id: &str, png: &[u8]) -> Result<Vec<u8>> {
 }
 pub fn discovery_txt(key: &[u8; 32], nonce: &[u8; 6]) -> BTreeMap<String, String> {
     BTreeMap::from([
+        ("os".into(), "windows".into()),
         ("p".into(), "1".into()),
         ("r".into(), crate::pairing::recognition_tag(key, nonce)),
     ])
@@ -493,6 +494,7 @@ mod tests {
         assert_eq!(
             txt,
             BTreeMap::from([
+                ("os".into(), "windows".into()),
                 ("p".into(), "1".into()),
                 ("r".into(), "oaKjpKWmL4V47Ctm".into())
             ])
