@@ -387,6 +387,7 @@ mod tests {
             addresses: vec![Endpoint::parse("192.168.1.2:63216").unwrap()],
             door: crate::discovery::Door::PairingRequired,
             tag: None,
+            os: None,
             hostname: None,
         };
         h.addresses

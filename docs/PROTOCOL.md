@@ -97,6 +97,7 @@ This document is a byte-exact specification of the Sill wire protocol as a **hos
     - `"0"`: `OPEN` (TLS 1.3, any client key accepted; Android connects without saving/pinning initially, then pins the key for auto-reconnect) (`AND/net/HomeDiscovery.kt:239`, `AND/client/SillClient.kt:285,322-329,370`).
     - `"1"` or any other value (including empty / boolean attribute): `PAIRING_REQUIRED` (TLS 1.3, paired keys only; tapping sends kind 19 `"ask"`) (`AND/net/HomeDiscovery.kt:240`, `SP/Pairing.swift:185-218`, `AND/client/SillClient.kt:286-299`).
   - `r`: 16-character Base64URL `RecognitionTag` (`AND/net/HomeDiscovery.kt:242`, `SP/Pairing.swift:145`). Used by Android to match a discovered LAN host to a `SavedMac` (`AND/client/SillClient.kt:270-275`).
+  - `os` (optional, since 2026-12): the host's OS, `"macos"` or `"windows"` (lowercase, the values of HOST_SETTINGS `os`). Viewers use it for a nearby host's icon before connecting; older devices skip it, and a missing `os` means a host older than the key, which was always a Mac. The Windows host sends `os=windows`.
 - **Swift vs. Kotlin differences:**
   1. Swift host CLI supports plain TCP (`p` absent); Android **never** speaks plain TCP (`AND/client/SillClient.kt:284`). Always advertise `p=1` (or `p=0`) if using mDNS.
   2. Swift notes RFC 6763 case-insensitivity for TXT keys (`SP/Pairing.swift:201-206`); Android checks `attrs["p"] ?: attrs["P"]` (`AND/net/HomeDiscovery.kt:236`) but checks **lowercase `attrs["r"]` only** (`AND/net/HomeDiscovery.kt:242`). Always emit lowercase `p` and `r`.
