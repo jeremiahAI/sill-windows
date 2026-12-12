@@ -367,11 +367,13 @@ The IME's composition and candidate windows follow a stand-in caret. No host
 reports its text caret (kind 64 carries only `editable`/`secure`), so the anchor
 is the last left press sent to the host, else the pointer, kept in frame
 fractions so a resize, fit/1:1 switch or DPI change moves it with the picture.
-On WM_IME_STARTCOMPOSITION, IMN_OPENCANDIDATE and WM_SIZE during a composition,
+On WM_IME_STARTCOMPOSITION, IMN_OPENCANDIDATE, and a resize, frame-size or fit/1:1
+change during a composition,
 `interaction::ime_anchor` maps it through the letterbox into client pixels
 (clamped to the visible picture) and the viewer calls ImmSetCompositionWindow
 (CFS_POINT) and ImmSetCandidateWindow (CFS_EXCLUDE, a 20-DIP line) on all four
-candidate forms. The anchor is cleared on every new connection. Typing moves the
+candidate forms (logged at debug). The anchor is cleared on every new connection
+and source switch. Typing moves the
 remote caret away from the press point; until a host reports its caret, the box
 stays at the press point. Reporting the caret would be an additive kind-64 field
 sent only to a peer that asks for it in Hello.

@@ -1595,7 +1595,7 @@ impl App {
                 candidates += ImmSetCandidateWindow(himc, &candidate).as_bool() as u32;
             }
             let _ = ImmReleaseContext(self.hwnd, himc);
-            tracing::info!(x = a.x, y = a.y, exclude = ?a.exclude, ?at, ?view, scale, placed, candidates, "ime anchor");
+            tracing::debug!(x = a.x, y = a.y, exclude = ?a.exclude, ?at, ?view, scale, placed, candidates, "ime anchor");
         }
     }
     fn update_cursor(&mut self) {
@@ -2177,6 +2177,9 @@ impl App {
                 self.menu_checks();
                 self.update_cursor();
                 self.send(Command::Redraw);
+                if self.ime {
+                    self.place_ime();
+                }
             }
             RECREATE_DEVICE => self.send(Command::RecreateDevice),
             STATS => {
@@ -2258,6 +2261,7 @@ impl App {
             SOURCE => {
                 self.options.source = Some("desktop".into());
                 self.source = "Desktop".into();
+                self.ime_at = None;
                 self.send(Command::Source(StreamSource::Desktop {}));
                 self.title();
             }
@@ -2265,6 +2269,7 @@ impl App {
                 let (id, title) = self.sources[id - SOURCE - 1].clone();
                 self.options.source = Some(format!("window:{title}"));
                 self.source = title;
+                self.ime_at = None;
                 self.send(Command::Source(StreamSource::Window { id }));
                 self.title();
             }
@@ -2436,7 +2441,11 @@ impl App {
                         self.toolbar_seen = Instant::now();
                         self.show_toolbar(true)?;
                     }
+                    let resized = self.frame != size;
                     self.frame = size;
+                    if resized && self.ime {
+                        self.place_ime();
+                    }
                     for h in self.children.iter().skip(7) {
                         unsafe {
                             let _ = effects::show(*h, SW_HIDE);

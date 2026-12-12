@@ -264,9 +264,17 @@ pub fn run(mut flags: HashMap<String, String>) -> Result<()> {
     // sill-windows.exe's manifest already declares PerMonitorV2, and setting it again
     // fails with E_ACCESSDENIED. Only the awareness itself matters to script coordinates.
     unsafe {
-        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        );
+        use windows::Win32::UI::HiDpi::*;
+        if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_err() {
+            ensure!(
+                AreDpiAwarenessContextsEqual(
+                    GetThreadDpiAwarenessContext(),
+                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+                )
+                .as_bool(),
+                "drive needs per-monitor v2 DPI awareness"
+            );
+        }
     }
     let path = flags
         .remove("--script")
