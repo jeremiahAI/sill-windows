@@ -38,8 +38,8 @@ use windows::{
         Graphics::Gdi::*,
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
-            Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::SetWindowSubclass,
-            WindowsAndMessaging::*,
+            Controls::*, HiDpi::*, Input::Ime::*, Input::KeyboardAndMouse::*,
+            Shell::SetWindowSubclass, WindowsAndMessaging::*,
         },
     },
     core::{PCWSTR, w},
@@ -429,6 +429,8 @@ struct App {
     stats: serde_json::Value,
     ime: bool,
     ime_high: Option<u16>,
+    /// Last left press forwarded to the host, in frame fractions: the IME's stand-in caret.
+    ime_at: Option<[f64; 2]>,
     unicode_packet: bool,
     closing: bool,
     cancel_connect: Arc<AtomicBool>,
@@ -988,6 +990,7 @@ impl App {
         self.commands = Some(tx);
         self.host = Some(host.clone());
         self.frame = [0, 0];
+        self.ime_at = None;
         self.stats = serde_json::Value::Null;
         self.cursor = None;
         self.cursor_shape = None;
@@ -1551,6 +1554,49 @@ impl App {
             dpi: 1.,
         });
         FrameRect::layout(s.size, self.frame, s.fit)
+    }
+    /// Anchor the IME's composition and candidate windows to the stand-in caret: the last
+    /// left press sent to the host, else the pointer. The protocol carries no remote caret.
+    fn place_ime(&self) {
+        if !self.is_stream || self.commands.is_none() {
+            return;
+        }
+        let view = self.settings.lock().map(|s| s.size).unwrap_or([0, 0]);
+        let scale = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f64 / 96.;
+        let at = self.ime_at.unwrap_or(self.xy);
+        let Some(a) = crate::interaction::ime_anchor(view, self.rect(), at, scale) else {
+            return;
+        };
+        let [left, top, right, bottom] = a.exclude;
+        unsafe {
+            let himc = ImmGetContext(self.hwnd);
+            if himc.0.is_null() {
+                return;
+            }
+            let composition = COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: POINT { x: a.x, y: a.y },
+                rcArea: RECT::default(),
+            };
+            let placed = ImmSetCompositionWindow(himc, &composition).as_bool();
+            let mut candidates = 0;
+            for index in 0..4 {
+                let candidate = CANDIDATEFORM {
+                    dwIndex: index,
+                    dwStyle: CFS_EXCLUDE,
+                    ptCurrentPos: POINT { x: left, y: bottom },
+                    rcArea: RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                };
+                candidates += ImmSetCandidateWindow(himc, &candidate).as_bool() as u32;
+            }
+            let _ = ImmReleaseContext(self.hwnd, himc);
+            tracing::info!(x = a.x, y = a.y, exclude = ?a.exclude, ?at, ?view, scale, placed, candidates, "ime anchor");
+        }
     }
     fn update_cursor(&mut self) {
         if let (Some(shape), Some(rgba)) = (&self.cursor_shape, &self.cursor_rgba) {
@@ -2668,6 +2714,9 @@ impl App {
         if let Some(action) = action {
             self.send(Command::Input(input::pointer(action, self.xy)));
         }
+        if msg == WM_LBUTTONDOWN {
+            self.ime_at = Some(self.xy);
+        }
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
             unsafe {
                 // An in-picture press belongs to this stream for the entire
@@ -3243,6 +3292,9 @@ impl App {
             WM_SIZE => {
                 self.layout()?;
                 self.layout_state()?;
+                if self.ime {
+                    self.place_ime();
+                }
             }
             WM_GETMINMAXINFO => {
                 let info = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
@@ -3316,6 +3368,11 @@ impl App {
                 let events = self.keyboard.release();
                 self.events(events);
                 self.ime = true;
+                self.place_ime();
+                return Ok(None);
+            }
+            WM_IME_NOTIFY if w.0 as u32 == IMN_OPENCANDIDATE && self.is_stream => {
+                self.place_ime();
                 return Ok(None);
             }
             WM_IME_ENDCOMPOSITION => {
@@ -3775,6 +3832,7 @@ fn run_window(
         stats: serde_json::Value::Null,
         ime: false,
         ime_high: None,
+        ime_at: None,
         unicode_packet: false,
         closing: false,
         cancel_connect: Arc::new(AtomicBool::new(false)),

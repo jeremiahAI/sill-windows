@@ -363,6 +363,19 @@ packets are sent as text, with surrogate pairs combined. Physical keys are
 suppressed while an IME composition is active. IME behavior still needs an
 interactive desktop check on the target keyboard/IME configuration.
 
+The IME's composition and candidate windows follow a stand-in caret. No host
+reports its text caret (kind 64 carries only `editable`/`secure`), so the anchor
+is the last left press sent to the host, else the pointer, kept in frame
+fractions so a resize, fit/1:1 switch or DPI change moves it with the picture.
+On WM_IME_STARTCOMPOSITION, IMN_OPENCANDIDATE and WM_SIZE during a composition,
+`interaction::ime_anchor` maps it through the letterbox into client pixels
+(clamped to the visible picture) and the viewer calls ImmSetCompositionWindow
+(CFS_POINT) and ImmSetCandidateWindow (CFS_EXCLUDE, a 20-DIP line) on all four
+candidate forms. The anchor is cleared on every new connection. Typing moves the
+remote caret away from the press point; until a host reports its caret, the box
+stays at the press point. Reporting the caret would be an additive kind-64 field
+sent only to a peer that asks for it in Hello.
+
 Cursor PNG decoding is bounded, creates premultiplied BGRA color cursors with
 CreateIconIndirect, caches decoded pixels, debounces resize work, and scales cursor
 points and hotspot by viewer DPI (independent of encoded Retina pixel density). It selects

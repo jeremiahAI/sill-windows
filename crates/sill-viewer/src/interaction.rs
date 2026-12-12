@@ -234,6 +234,44 @@ pub fn viewport(size: [u32; 2], dpi: f64) -> sill_core::payloads::Viewport {
         local_cursor: Some(true),
     }
 }
+/// Where the local IME draws its composition and candidate windows, in client pixels.
+/// The host reports no text caret, so the anchor is the last point the user pressed in the
+/// picture (remote-frame fractions), which is where a text caret normally lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImeAnchor {
+    /// Composition window origin: the left edge of the line around the anchor.
+    pub x: i32,
+    pub y: i32,
+    /// The line the candidate list must not cover, as `[left, top, right, bottom]`.
+    pub exclude: [i32; 4],
+}
+
+/// Map an anchor in remote-frame fractions through the letterboxed picture to client pixels,
+/// kept inside the part of the picture the `view` (client size) shows.
+/// `scale` is the window's DPI scale (2.0 at 200%); the line is 20 DIPs tall around the anchor.
+/// Returns `None` while no picture is visible.
+pub fn ime_anchor(view: [u32; 2], rect: FrameRect, at: [f64; 2], scale: f64) -> Option<ImeAnchor> {
+    let left = rect.x.max(0.);
+    let top = rect.y.max(0.);
+    let right = (rect.x + rect.width).min(view[0] as f64);
+    let bottom = (rect.y + rect.height).min(view[1] as f64);
+    if right - left < 1. || bottom - top < 1. {
+        return None;
+    }
+    let x = (rect.x + at[0].clamp(0., 1.) * rect.width)
+        .round()
+        .clamp(left, right - 1.);
+    let line = (20. * scale.max(1.)).round().min(bottom - top);
+    let y = (rect.y + at[1].clamp(0., 1.) * rect.height - line / 2.)
+        .round()
+        .clamp(top, bottom - line);
+    Some(ImeAnchor {
+        x: x as i32,
+        y: y as i32,
+        exclude: [x as i32, y as i32, x as i32 + 1, (y + line) as i32],
+    })
+}
+
 /// Convert native wheel ticks to the protocol's natural content-motion sign.
 pub fn wheel(delta: f64, horizontal: bool) -> [f64; 2] {
     let fraction = delta / 120. / 20.;
@@ -330,6 +368,55 @@ mod tests {
         assert_eq!(wheel(120., false), [0., 0.05]);
         assert_eq!(wheel(120., true), [-0.05, 0.]);
         assert_eq!(FrameRect::layout([1, 20], [3840, 1080], true).height, 1.);
+    }
+    #[test]
+    fn ime_anchor_follows_letterbox_and_dpi() {
+        // 2000x1000 client at 200%, 1920x1080 stream fitted: 1778x1000 picture, 111 px bars.
+        const V: [u32; 2] = [2000, 1000];
+        let r = FrameRect::layout(V, [1920, 1080], true);
+        assert_eq!((r.x, r.width, r.height), (111., 1778., 1000.));
+        let a = ime_anchor(V, r, [0.5, 0.5], 2.).unwrap();
+        assert_eq!((a.x, a.y), (1000, 480));
+        assert_eq!(a.exclude, [1000, 480, 1001, 520]);
+        // The same remote point at 100% keeps its place with a 20 px line.
+        let a = ime_anchor(V, r, [0.5, 0.5], 1.).unwrap();
+        assert_eq!((a.x, a.y, a.exclude[3]), (1000, 490, 510));
+        // Left edge of the picture, not of the window.
+        assert_eq!(ime_anchor(V, r, [0., 0.5], 2.).unwrap().x, 111);
+    }
+    #[test]
+    fn ime_anchor_stays_inside_the_picture() {
+        const V: [u32; 2] = [1000, 1000];
+        let r = FrameRect::layout(V, [1920, 1080], true);
+        // Top bar is 218 px; a press on the first row keeps the whole line in the picture.
+        let a = ime_anchor(V, r, [0., 0.], 2.).unwrap();
+        assert_eq!((a.x, a.y, a.exclude[3]), (0, 218, 258));
+        let a = ime_anchor(V, r, [1., 1.], 2.).unwrap();
+        assert_eq!((a.x, a.y, a.exclude[3]), (999, 741, 781));
+        // Out-of-range fractions clamp; no picture means no anchor.
+        assert_eq!(
+            ime_anchor(V, r, [2., -1.], 2.),
+            ime_anchor(V, r, [1., 0.], 2.)
+        );
+        assert_eq!(
+            ime_anchor([1000, 1000], FrameRect::default(), [0.5, 0.5], 2.),
+            None
+        );
+    }
+    #[test]
+    fn ime_anchor_one_to_one_crops_with_the_picture() {
+        // 1:1 mode centres a larger frame, so the picture starts left of the client.
+        const V: [u32; 2] = [800, 600];
+        let r = FrameRect::layout(V, [1600, 900], false);
+        assert_eq!((r.x, r.y), (-400., -150.));
+        // The client's top-left shows remote (400, 150); a press there keeps the line on screen.
+        let a = ime_anchor(V, r, [0.25, 150. / 900.], 1.).unwrap();
+        assert_eq!((a.x, a.y, a.exclude[3]), (0, 0, 20));
+        // A remote point mid-client maps 1:1.
+        let a = ime_anchor(V, r, [0.5, 0.5], 1.).unwrap();
+        assert_eq!((a.x, a.y), (400, 290));
+        // A press that is now scrolled off the right edge sticks to the visible edge.
+        assert_eq!(ime_anchor(V, r, [0.9, 0.5], 1.).unwrap().x, 799);
     }
     #[test]
     fn letterbox_and_one_to_one() {
