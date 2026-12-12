@@ -261,10 +261,12 @@ impl Drop for NativeHeld {
     }
 }
 pub fn run(mut flags: HashMap<String, String>) -> Result<()> {
+    // sill-windows.exe's manifest already declares PerMonitorV2, and setting it again
+    // fails with E_ACCESSDENIED. Only the awareness itself matters to script coordinates.
     unsafe {
-        windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        )?;
+        );
     }
     let path = flags
         .remove("--script")
